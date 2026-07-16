@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>⛳ Mini Golf</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="game-wrap">
+    <header>
+      <h1>⛳ Mini Golf</h1>
+      <div id="hud">
+        <span>Trou <b id="hole-num">1</b>/<b id="hole-total">9</b></span>
+        <span>Coups <b id="strokes">0</b></span>
+        <span>Par <b id="par">3</b></span>
+        <span>Total <b id="total">0</b></span>
+        <span>⏱ <b id="timer">--</b></span>
+      </div>
+    </header>
+
+    <div id="net-bar">
+      <label>Pseudo <input id="name-input" maxlength="16" placeholder="Ton nom"></label>
+      <span id="net-status" class="off">● Hors ligne</span>
+    </div>
+
+    <div id="stage">
+      <canvas id="game" width="800" height="560"></canvas>
+      <aside id="board">
+        <h3>Classement</h3>
+        <ul id="board-list"></ul>
+      </aside>
+    </div>
+
+    <p id="hint">Clique sur la balle, tire vers l'arrière puis relâche pour jouer. Tout le monde joue le même trou avant le chrono !</p>
+
+    <div id="overlay" class="hidden">
+      <div class="card" id="overlay-card"></div>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
