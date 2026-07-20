@@ -14,52 +14,18 @@ const el = {
   overlayCard: document.getElementById('overlay-card'),
 };
 
-// --- Parcours : 9 trous ---
-const COURSE = [
-  { par: 2, start: { x: 120, y: 280 }, hole: { x: 680, y: 280 },
-    walls: [{ x: 385, y: 120, w: 30, h: 130 }, { x: 385, y: 310, w: 30, h: 130 }],
-    sand: [{ x: 470, y: 210, w: 110, h: 140 }], water: [],
-    movers: [{ x: 600, y: 140, w: 26, h: 110, axis: 'y', range: 120, period: 3.4, phase: 0 }] },
+// --- Parcours ---
+// Les données des trous vivent dans course.js (chargé avant ce fichier) et
+// exposent le tableau global `COURSE`. Ajouter/éditer un trou = éditer course.js.
 
-  { par: 3, start: { x: 90, y: 470 }, hole: { x: 710, y: 90 },
-    walls: [{ x: 280, y: 0, w: 30, h: 320 }, { x: 520, y: 240, w: 30, h: 320 }],
-    sand: [{ x: 600, y: 130, w: 110, h: 90 }], water: [{ x: 360, y: 300, w: 120, h: 130 }] },
-
-  { par: 3, start: { x: 100, y: 470 }, hole: { x: 700, y: 100 },
-    walls: [{ x: 250, y: 200, w: 30, h: 360 }, { x: 500, y: 0, w: 30, h: 360 }],
-    sand: [{ x: 330, y: 380, w: 120, h: 120 }], water: [],
-    boosters: [{ x: 540, y: 380, w: 150, h: 120, ax: 0, ay: -0.28 }] },
-
-  { par: 4, start: { x: 130, y: 120 }, hole: { x: 130, y: 450 },
-    walls: [{ x: 0, y: 265, w: 540, h: 30 }],
-    sand: [{ x: 560, y: 200, w: 120, h: 160 }], water: [] },
-
-  { par: 3, start: { x: 110, y: 470 }, hole: { x: 700, y: 110 },
-    walls: [],
-    sand: [{ x: 600, y: 380, w: 140, h: 120 }], water: [{ x: 280, y: 180, w: 280, h: 240 }],
-    movers: [{ x: 120, y: 60, w: 120, h: 24, axis: 'x', range: 150, period: 3, phase: 0 }] },
-
-  { par: 4, start: { x: 90, y: 90 }, hole: { x: 710, y: 470 },
-    walls: [{ x: 220, y: 0, w: 30, h: 400 }, { x: 430, y: 160, w: 30, h: 400 }, { x: 620, y: 0, w: 30, h: 400 }],
-    sand: [{ x: 300, y: 430, w: 100, h: 100 }], water: [] },
-
-  { par: 3, start: { x: 120, y: 440 }, hole: { x: 680, y: 120 },
-    walls: [{ x: 330, y: 0, w: 30, h: 300 }, { x: 470, y: 260, w: 30, h: 300 }],
-    sand: [{ x: 250, y: 380, w: 120, h: 120 }, { x: 540, y: 120, w: 120, h: 120 }], water: [] },
-
-  { par: 4, start: { x: 120, y: 470 }, hole: { x: 680, y: 90 },
-    walls: [{ x: 300, y: 150, w: 200, h: 260 }],
-    sand: [{ x: 150, y: 120, w: 120, h: 120 }], water: [{ x: 540, y: 380, w: 160, h: 120 }] },
-
-  { par: 5, start: { x: 80, y: 500 }, hole: { x: 720, y: 60 },
-    walls: [{ x: 200, y: 0, w: 30, h: 380 }, { x: 380, y: 200, w: 30, h: 360 }, { x: 560, y: 0, w: 30, h: 380 }],
-    sand: [{ x: 620, y: 420, w: 140, h: 120 }], water: [{ x: 260, y: 420, w: 100, h: 100 }] },
-];
-
+// HOLE_R, BUMPER_R, PU_R, PU_STYLE, roundRect, moverRect/currentMovers et les
+// fonctions draw* de terrain vivent désormais dans render.js (chargé avant).
 const BALL_R = 9;
-const HOLE_R = 16;
 const FRICTION = 0.985;
 const SAND_FRICTION = 0.90;
+const ICE_FRICTION = 0.997;       // glace : freine à peine
+const BUMPER_BOOST = 1.35;        // gain d'énergie au rebond sur un plot
+const PORTAL_COOLDOWN = 350;      // ms d'immunité après téléportation (anti-boucle)
 const STOP_SPEED = 0.12;
 const MAX_POWER = 16;
 const GHOST_LERP = 0.25;          // lissage des fantômes (0..1, plus haut = plus rapide)
@@ -76,6 +42,14 @@ let state = {
   aimCur: null,
   finished: false,
   justShot: false,   // a tiré et la balle bouge encore (pour le mode tour par tour)
+  // --- Obstacles / bonus ---
+  portalCd: 0,        // horloge serveur jusqu'à laquelle les portails sont inactifs
+  preShot: null,      // { x, y, strokes } avant le dernier coup (pour le mulligan)
+  magnetUntil: 0,     // aimant actif jusqu'à cette horloge serveur
+  shield: false,      // bouclier : absorbe la prochaine pénalité d'eau
+  mulligans: 0,       // nombre de coups annulables disponibles
+  takenPU: new Set(), // ids des power-ups déjà pris sur ce trou (autorité serveur)
+  myClaims: new Set(),// ids que j'ai déjà tenté de réclamer (anti double-envoi)
 };
 
 // Effets visuels (traînée + particules) — purement local
@@ -98,18 +72,43 @@ function updateFx() {
 
 function loadHole(i) {
   const h = COURSE[i] || COURSE[0];
+  validateHole(h, i);
   state.hole = i;
   state.strokes = 0;
   state.finished = false;
   state.ball = { x: h.start.x, y: h.start.y, vx: 0, vy: 0 };
   state.aiming = false;
   state.justShot = false;
+  // remise à zéro des obstacles/bonus propres au trou
+  state.portalCd = 0;
+  state.preShot = null;
+  state.magnetUntil = 0;
+  state.shield = false;
+  state.mulligans = 0;
+  state.takenPU = new Set();
+  state.myClaims = new Set();
   fx.trail.length = 0;
   fx.parts.length = 0;
   el.holeNum.textContent = i + 1;
   el.holeTotal.textContent = COURSE.length;
   el.par.textContent = h.par;
   updateHud();
+  updatePowerupHud();
+}
+
+// Contrôle de cohérence d'un trou (aide au design de niveaux). N'échoue jamais,
+// se contente d'avertir dans la console.
+function validateHole(h, i) {
+  const warn = (m) => console.warn(`[Trou ${i + 1}] ${m}`);
+  if (!h.start || !h.hole) { warn('start/hole manquant'); return; }
+  const inBounds = (p) => p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H;
+  if (!inBounds(h.start)) warn('départ hors du terrain');
+  if (!inBounds(h.hole)) warn('trou hors du terrain');
+  for (const p of (h.portals || [])) {
+    if (p.ax == null || p.bx == null) warn('portail incomplet (ax/ay/bx/by requis)');
+  }
+  const ids = (h.powerups || []).map((p) => p.id);
+  if (new Set(ids).size !== ids.length) warn('ids de power-up en double');
 }
 
 function updateHud() {
@@ -165,6 +164,8 @@ function endAim(e) {
   let dist = Math.hypot(dx, dy);
   if (dist < 6) return;
   const power = Math.min(dist / 8, MAX_POWER);
+  // instantané d'avant-coup (pour annuler avec un mulligan)
+  state.preShot = { x: b.x, y: b.y, strokes: state.strokes };
   b.vx = (dx / dist) * power;
   b.vy = (dy / dist) * power;
   state.strokes++;
@@ -181,22 +182,17 @@ window.addEventListener('mouseup', endAim);
 canvas.addEventListener('touchstart', startAim, { passive: false });
 canvas.addEventListener('touchmove', moveAim, { passive: false });
 canvas.addEventListener('touchend', endAim, { passive: false });
+// touche U : annuler le dernier coup si on possède un mulligan
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'u' || e.key === 'U') useMulligan();
+});
 
 // --- Physique ---
 function inRect(x, y, r) {
   return x > r.x && x < r.x + r.w && y > r.y && y < r.y + r.h;
 }
 
-// position courante d'un mur mobile (synchronisée via l'horloge serveur)
-function moverRect(m, t) {
-  const off = Math.sin((t / m.period) * Math.PI * 2 + m.phase) * m.range;
-  return m.axis === 'x'
-    ? { x: m.x + off, y: m.y, w: m.w, h: m.h }
-    : { x: m.x, y: m.y + off, w: m.w, h: m.h };
-}
-function currentMovers(h, t) {
-  return (h.movers || []).map((m) => moverRect(m, t));
-}
+// moverRect / currentMovers : voir render.js (utilisés ici par la physique).
 
 function collideRect(b, w) {
   const cx = Math.max(w.x, Math.min(b.x, w.x + w.w));
@@ -217,12 +213,116 @@ function collideRect(b, w) {
 
 function collideWalls(b, t) {
   const h = COURSE[state.hole];
-  for (const w of h.walls) collideRect(b, w);
+  for (const w of (h.walls || [])) collideRect(b, w);
   for (const w of currentMovers(h, t)) collideRect(b, w);
+  // sas à sens unique : solides sauf si la balle va dans la direction autorisée
+  for (const g of (h.gates || [])) if (!gatePassable(b, g)) collideRect(b, g);
+  // plots rebondissants (flipper) : réfléchit + gagne de l'énergie
+  for (const m of (h.bumpers || [])) collideBumper(b, m);
 }
 
-// Collision avec les balles des autres joueurs (fantômes interpolés).
-// Je ne déplace/réfléchis QUE ma balle, et j'envoie une impulsion à l'autre.
+// Plot rebondissant circulaire : réflexion façon flipper avec gain d'énergie.
+function collideBumper(b, m) {
+  const R = (m.r || BUMPER_R) + BALL_R;
+  const dx = b.x - m.x, dy = b.y - m.y;
+  const d2 = dx * dx + dy * dy;
+  if (d2 >= R * R) return;
+  const d = Math.sqrt(d2) || 0.01;
+  const nx = dx / d, ny = dy / d;
+  b.x = m.x + nx * R;
+  b.y = m.y + ny * R;
+  const dot = b.vx * nx + b.vy * ny;
+  b.vx = (b.vx - 2 * dot * nx) * BUMPER_BOOST;
+  b.vy = (b.vy - 2 * dot * ny) * BUMPER_BOOST;
+  const sp = Math.hypot(b.vx, b.vy);
+  if (sp > MAX_BALL_SPEED) { b.vx = (b.vx / sp) * MAX_BALL_SPEED; b.vy = (b.vy / sp) * MAX_BALL_SPEED; }
+  spawnBurst(b.x, b.y, '#ff8ec9', 6);
+}
+
+// Le sas laisse passer la balle uniquement dans le sens `dir`.
+function gatePassable(b, g) {
+  switch (g.dir) {
+    case 'up': return b.vy < 0;
+    case 'down': return b.vy > 0;
+    case 'left': return b.vx < 0;
+    case 'right': return b.vx > 0;
+    default: return false;
+  }
+}
+
+// Portails : téléporte vers l'extrémité jumelle en gardant la direction.
+// Garde anti-boucle : cooldown + éjection au-delà de la zone d'arrivée.
+function applyPortals(b, h) {
+  if (serverNow() < state.portalCd) return;
+  for (const p of (h.portals || [])) {
+    const r = (p.r || 22);
+    const nearA = Math.hypot(b.x - p.ax, b.y - p.ay) < r;
+    const nearB = nearA ? false : Math.hypot(b.x - p.bx, b.y - p.by) < r;
+    if (!nearA && !nearB) continue;
+    const ex = nearA ? p.bx : p.ax;
+    const ey = nearA ? p.by : p.ay;
+    const sp = Math.hypot(b.vx, b.vy) || 1;
+    const ox = b.vx / sp, oy = b.vy / sp;
+    b.x = ex + ox * (r + BALL_R + 4); // sort au-delà du rayon, dans le sens du mouvement
+    b.y = ey + oy * (r + BALL_R + 4);
+    state.portalCd = serverNow() + PORTAL_COOLDOWN;
+    spawnBurst(ex, ey, '#c79cff', 14);
+    return; // un seul saut par frame
+  }
+}
+
+// Ramassage de bonus : on ne fait que demander au serveur (arbitrage par id).
+function checkPowerups(b, h) {
+  for (const pu of (h.powerups || [])) {
+    if (state.takenPU.has(pu.id) || state.myClaims.has(pu.id)) continue;
+    if (Math.hypot(b.x - pu.x, b.y - pu.y) < BALL_R + PU_R) {
+      state.myClaims.add(pu.id);
+      send({ type: 'claimPowerup', hole: state.hole, id: pu.id });
+    }
+  }
+}
+
+// Applique l'effet d'un bonus (uniquement à MA balle) une fois confirmé serveur.
+function applyPowerup(kind) {
+  const b = state.ball;
+  if (kind === 'magnet') { state.magnetUntil = serverNow() + 4000; flash('Aimant ! 🧲'); }
+  else if (kind === 'shield') { state.shield = true; flash('Bouclier prêt 🛡️'); }
+  else if (kind === 'speed') {
+    const sp = Math.hypot(b.vx, b.vy);
+    if (sp > 0.5) {
+      b.vx *= 1.6; b.vy *= 1.6;
+      const ns = Math.hypot(b.vx, b.vy);
+      if (ns > MAX_BALL_SPEED) { b.vx = (b.vx / ns) * MAX_BALL_SPEED; b.vy = (b.vy / ns) * MAX_BALL_SPEED; }
+    }
+    flash('Turbo ! ⚡');
+  } else if (kind === 'mulligan') { state.mulligans++; flash('Mulligan gagné ↺ (touche U)'); }
+  spawnBurst(b.x, b.y, '#ffffff', 12);
+  updatePowerupHud();
+}
+
+// Annule le dernier coup (consomme un mulligan).
+function useMulligan() {
+  if (!(state.mulligans > 0) || !state.preShot || !canPlay()) return;
+  const b = state.ball;
+  b.x = state.preShot.x; b.y = state.preShot.y; b.vx = 0; b.vy = 0;
+  state.strokes = state.preShot.strokes;
+  state.mulligans--;
+  state.preShot = null;
+  updateHud();
+  updatePowerupHud();
+  send({ type: 'stroke', strokes: state.strokes });
+  flash('Coup annulé ↺');
+}
+
+// Collision avec les balles des autres joueurs (fantômes en dead-reckoning).
+// Résolveur UNIQUE par paire pour éviter la double résolution :
+//   - je résous si l'autre balle est ~immobile (je suis le seul en mouvement) ;
+//   - si les deux bougent, seul le plus petit id résout.
+// Le résolveur réfléchit SA balle et envoie l'impulsion autoritative à l'autre ;
+// l'autre applique l'impulsion reçue sans re-résoudre (cf. handler 'impulse').
+// NB : ce code ne tourne que quand MA balle bouge (update() sort tôt sinon), donc
+// une balle à l'arrêt percutée ne peut être remise en mouvement QUE par l'impulsion
+// reçue — le relais reste indispensable.
 function collideBalls(b) {
   if (!net.game) return;
   const now = performance.now();
@@ -235,8 +335,11 @@ function collideBalls(b) {
     const d = Math.hypot(dx, dy);
     if (d <= 0 || d >= BALL_R * 2) continue;
     const nx = dx / d, ny = dy / d;
-    b.x += nx * (BALL_R * 2 - d); // séparation (sortie du chevauchement)
+    b.x += nx * (BALL_R * 2 - d); // séparation (toujours, évite le chevauchement)
     b.y += ny * (BALL_R * 2 - d);
+    const otherMoving = Math.hypot(g.vx || 0, g.vy || 0) > STOP_SPEED;
+    const iResolve = !otherMoving || net.id < id;
+    if (!iResolve) continue; // le résolveur (autre client) m'enverra l'impulsion
     const vn = b.vx * nx + b.vy * ny;
     if (vn < 0) { // je me dirige vers l'autre -> rebond + transfert
       b.vx -= (1 + BALL_RESTITUTION) * vn * nx;
@@ -244,8 +347,10 @@ function collideBalls(b) {
       if ((net.hitCd.get(id) || 0) < now) {
         net.hitCd.set(id, now + 150); // anti-spam pendant le chevauchement
         const k = -(1 + BALL_RESTITUTION) * vn; // quantité de mouvement livrée (>0)
-        send({ type: 'impulse', target: id, ix: nx * k, iy: ny * k });
-        spawnBurst((b.x + g.x) / 2, (b.y + g.y) / 2, p.color, 6);
+        // n pointe de l'autre balle VERS moi ; la balle percutée doit être
+        // projetée dans le sens OPPOSÉ (loin de moi), donc le long de -n.
+        send({ type: 'impulse', target: id, ix: -nx * k, iy: -ny * k });
+        spawnBurst((b.x + g.x) / 2, (b.y + g.y) / 2, p.ballColor || p.color, 6);
       }
     }
   }
@@ -271,13 +376,21 @@ function update() {
   fx.trail.push({ x: b.x, y: b.y, life: 1 });
   if (fx.trail.length > 22) fx.trail.shift();
 
-  const inSand = h.sand.some((s) => inRect(b.x, b.y, s));
-  const f = inSand ? SAND_FRICTION : FRICTION;
+  // friction du sol : sable ralentit fort, glace freine à peine
+  let f = FRICTION;
+  if ((h.sand || []).some((s) => inRect(b.x, b.y, s))) f = SAND_FRICTION;
+  if ((h.ice || []).some((s) => inRect(b.x, b.y, s))) f = ICE_FRICTION;
   b.vx *= f; b.vy *= f;
 
-  // boosters / tapis roulants
-  for (const z of (h.boosters || [])) {
-    if (inRect(b.x, b.y, z)) { b.vx += z.ax; b.vy += z.ay; }
+  // forces de zone : boosters (tapis) + vent
+  for (const z of (h.boosters || [])) if (inRect(b.x, b.y, z)) { b.vx += z.ax; b.vy += z.ay; }
+  for (const z of (h.wind || [])) if (inRect(b.x, b.y, z)) { b.vx += z.ax; b.vy += z.ay; }
+
+  // aimant (power-up) : attire la balle vers le trou tant qu'il est actif
+  if (state.magnetUntil > serverNow()) {
+    const dxh = h.hole.x - b.x, dyh = h.hole.y - b.y;
+    const dm = Math.hypot(dxh, dyh) || 1;
+    b.vx += (dxh / dm) * 0.35; b.vy += (dyh / dm) * 0.35;
   }
 
   if (b.x < BALL_R) { b.x = BALL_R; b.vx *= -0.7; }
@@ -287,12 +400,20 @@ function update() {
 
   collideWalls(b, t);
   collideBalls(b);
+  applyPortals(b, h);
+  checkPowerups(b, h);
 
-  if (h.water.some((wt) => inRect(b.x, b.y, wt))) {
+  if ((h.water || []).some((wt) => inRect(b.x, b.y, wt))) {
     b.x = h.start.x; b.y = h.start.y; b.vx = 0; b.vy = 0;
-    state.strokes++; updateHud();
-    send({ type: 'stroke', strokes: state.strokes });
-    flash('Splash ! +1 coup');
+    if (state.shield) {           // bouclier : absorbe la pénalité
+      state.shield = false;
+      updatePowerupHud();
+      flash('Bouclier ! eau ignorée 🛡️');
+    } else {
+      state.strokes++; updateHud();
+      send({ type: 'stroke', strokes: state.strokes });
+      flash('Splash ! +1 coup');
+    }
   }
 
   const dh = Math.hypot(b.x - h.hole.x, b.y - h.hole.y);
@@ -345,6 +466,12 @@ const net = {
   loadedPhase: null,
   clockOffset: 0,
   lastPos: 0,
+  // --- Parcours sélectionné (géométrie distribuée par le serveur) ---
+  loadedCourseId: null,   // parcours dont la géométrie est chargée localement
+  courseLoading: null,    // parcours en cours de fetch (anti double-fetch)
+  courseReady: false,     // géométrie prête ? (sinon on n'exécute AUCUNE frame de jeu)
+  selectedCourseId: 'builtin', // choix courant reflété du serveur
+  levelList: [],          // métadonnées des niveaux (pour le sélecteur)
 };
 
 const nameInput = document.getElementById('name-input');
@@ -359,6 +486,38 @@ nameInput.addEventListener('input', () => {
   localStorage.setItem('golf-name', myName);
   send({ type: 'setName', name: myName });
 });
+
+// --- Cosmétiques : couleur de balle + de traînée (persistées, publiées au serveur) ---
+const ballColorInput = document.getElementById('ball-color');
+const trailColorInput = document.getElementById('trail-color');
+net.ballColor = localStorage.getItem('golf-ball') || '#ffffff';
+net.trailColor = localStorage.getItem('golf-trail') || '#ffffff';
+ballColorInput.value = net.ballColor;
+trailColorInput.value = net.trailColor;
+function sendSkin() { send({ type: 'setSkin', ballColor: net.ballColor, trailColor: net.trailColor }); }
+ballColorInput.addEventListener('input', () => {
+  net.ballColor = ballColorInput.value;
+  localStorage.setItem('golf-ball', net.ballColor);
+  sendSkin();
+});
+trailColorInput.addEventListener('input', () => {
+  net.trailColor = trailColorInput.value;
+  localStorage.setItem('golf-trail', net.trailColor);
+  sendSkin();
+});
+
+// --- HUD des power-ups (effets actifs) ---
+const powerupHud = document.getElementById('powerup-hud');
+const powerupName = document.getElementById('powerup-name');
+function updatePowerupHud() {
+  if (!powerupHud) return;
+  const bits = [];
+  if (state.magnetUntil > serverNow()) bits.push('🧲');
+  if (state.shield) bits.push('🛡️');
+  if (state.mulligans > 0) bits.push(`↺×${state.mulligans}`);
+  if (bits.length) { powerupName.textContent = bits.join(' '); powerupHud.classList.remove('hidden'); }
+  else powerupHud.classList.add('hidden');
+}
 
 function send(obj) {
   if (net.connected && net.ws.readyState === 1) net.ws.send(JSON.stringify(obj));
@@ -384,19 +543,38 @@ function connect() {
       net.color = msg.color;
       if (!myName) { myName = `Joueur ${msg.id}`; nameInput.value = myName; }
       send({ type: 'setName', name: myName });
+      sendSkin(); // publie mes couleurs de balle/traînée
     } else if (msg.type === 'gamestate') {
       onGameState(msg);
     } else if (msg.type === 'pos') {
+      // on stocke aussi la vitesse pour extrapoler le fantôme (dead reckoning)
       const cur = net.positions.get(msg.id);
-      if (cur) { cur.tx = msg.x; cur.ty = msg.y; } // nouvelle cible, on lissera vers elle
-      else net.positions.set(msg.id, { x: msg.x, y: msg.y, tx: msg.x, ty: msg.y });
+      if (cur) { cur.tx = msg.x; cur.ty = msg.y; cur.vx = msg.vx || 0; cur.vy = msg.vy || 0; }
+      else net.positions.set(msg.id, { x: msg.x, y: msg.y, tx: msg.x, ty: msg.y, vx: msg.vx || 0, vy: msg.vy || 0 });
     } else if (msg.type === 'impulse') {
-      // une autre balle m'a percuté : on applique le coup à ma balle
+      // une autre balle m'a percuté : l'impulsion REMPLACE ma composante normale
+      // (évite l'accumulation lors d'un léger chevauchement) — cf. collideBalls.
       if (net.game && net.game.phase === 'playing' && !state.finished) {
         const b = state.ball;
-        b.vx += msg.ix || 0; b.vy += msg.iy || 0;
+        const ix = msg.ix || 0, iy = msg.iy || 0;
+        const im = Math.hypot(ix, iy);
+        if (im > 0) {
+          const nx = ix / im, ny = iy / im;
+          const vn = b.vx * nx + b.vy * ny;
+          b.vx += (im - vn) * nx;
+          b.vy += (im - vn) * ny;
+        }
         const sp = Math.hypot(b.vx, b.vy);
         if (sp > MAX_BALL_SPEED) { b.vx = (b.vx / sp) * MAX_BALL_SPEED; b.vy = (b.vy / sp) * MAX_BALL_SPEED; }
+      }
+    } else if (msg.type === 'powerupTaken') {
+      // arbitrage serveur : le bonus est pris ; si c'est moi, j'applique l'effet
+      if (msg.hole === state.hole) {
+        state.takenPU.add(msg.id);
+        if (msg.by === net.id) {
+          const pu = (COURSE[state.hole].powerups || []).find((x) => x.id === msg.id);
+          if (pu) applyPowerup(pu.kind);
+        }
       }
     }
   };
@@ -414,23 +592,76 @@ function connect() {
   ws.onerror = () => ws.close();
 }
 
+// --- Parcours remplaçable à l'exécution ---
+// Le builtin (course.js) reste la référence par défaut ; on la capture AVANT
+// toute réassignation de COURSE.
+const BUILTIN_COURSE = COURSE;
+function clampHole(i) { return Math.max(0, Math.min(i | 0, COURSE.length - 1)); }
+
+// Garantit que la géométrie du parcours `courseId` est chargée localement.
+// Tant qu'elle ne l'est pas, la boucle n'exécute AUCUNE frame de jeu (les
+// lectures COURSE[state.hole] dans update/draw/collideWalls/sink ne sont pas
+// gardées : un client jouant un parcours non chargé planterait chaque frame).
+function ensureCourse(courseId) {
+  const target = courseId || 'builtin';
+  if (net.loadedCourseId === target) { net.courseReady = true; return; }
+  if (net.courseLoading === target) return; // fetch déjà en cours
+  net.courseReady = false;
+  net.courseLoading = target;
+  if (target === 'builtin') { applyCourse(BUILTIN_COURSE, target); return; }
+  fetch('/api/levels/' + encodeURIComponent(target))
+    .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+    .then((lv) => { if (net.courseLoading === target) applyCourse(lv && lv.holes, target); })
+    .catch(() => { if (net.courseLoading === target) applyCourse(BUILTIN_COURSE, target); }); // repli : jamais bloqué
+}
+function applyCourse(holes, target) {
+  COURSE = (Array.isArray(holes) && holes.length) ? holes : BUILTIN_COURSE;
+  window.COURSE = COURSE;
+  net.loadedCourseId = target; // marqué chargé même en repli -> pas de re-fetch en boucle
+  net.courseLoading = null;
+  net.courseReady = true;
+  const g = net.game;
+  const idx = g ? clampHole(g.hole) : 0;
+  loadHole(idx);
+  net.positions.clear();
+  net.loadedHole = idx;
+  net.loadedPhase = g ? g.phase : null;
+}
+
+function drawLoadingCourse() {
+  ctx.fillStyle = '#123'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#7CFFA0'; ctx.font = 'bold 22px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText('⏳ Chargement du niveau…', W / 2, H / 2);
+  ctx.textAlign = 'left';
+}
+
 function onGameState(g) {
   net.game = g;
   net.clockOffset = g.now - Date.now();
   selectedTime = g.holeTimeMs;
+  net.selectedCourseId = g.courseId; // reflète le choix serveur
 
-  // synchro du trou : on (re)charge quand on entre en jeu ou que le trou change
-  if (g.phase === 'playing') {
-    if (net.loadedPhase !== 'playing' || net.loadedHole !== g.hole) {
-      loadHole(g.hole);
-      net.positions.clear();
+  ensureCourse(g.courseId); // (re)charge la géométrie si le parcours a changé
+
+  // synchro du trou UNIQUEMENT si la bonne géométrie est prête
+  if (net.courseReady && net.loadedCourseId === g.courseId) {
+    if (g.phase === 'playing') {
+      if (net.loadedPhase !== 'playing' || net.loadedHole !== g.hole) {
+        loadHole(clampHole(g.hole));
+        net.positions.clear();
+      }
+    } else {
+      if (net.loadedHole !== g.hole) loadHole(clampHole(g.hole));
     }
-  } else {
-    // hors jeu : on affiche le trou courant en fond
-    if (net.loadedHole !== g.hole) loadHole(g.hole);
+    net.loadedPhase = g.phase;
+    net.loadedHole = g.hole;
   }
-  net.loadedPhase = g.phase;
-  net.loadedHole = g.hole;
+
+  // power-ups déjà pris sur le trou courant (autorité serveur : gère les
+  // arrivées en cours de partie et les reconnexions)
+  if (Array.isArray(g.takenPowerups)) {
+    for (const pid of g.takenPowerups) state.takenPU.add(pid);
+  }
 
   renderBoard();
   renderOverlay();
@@ -465,9 +696,42 @@ function renderOverlay() {
   const g = net.game;
   if (!g || g.phase === 'playing') { el.overlay.classList.add('hidden'); return; }
   el.overlay.classList.remove('hidden');
-  if (g.phase === 'lobby') el.overlayCard.innerHTML = lobbyHTML(g);
+  if (g.phase === 'lobby') {
+    fetchLevels();          // rafraîchit la liste (throttlé) -> « ajout auto »
+    maybeAnnounceBuiltin(g); // corrige le nb de trous affiché pour le builtin
+    el.overlayCard.innerHTML = lobbyHTML(g);
+  }
   else if (g.phase === 'intermission') el.overlayCard.innerHTML = intermissionHTML(g);
   else if (g.phase === 'results') el.overlayCard.innerHTML = resultsHTML(g);
+}
+
+// Liste des niveaux (pour le sélecteur). Throttle léger ; refetch forcé possible.
+let levelsFetchedAt = 0;
+function fetchLevels(force) {
+  const now = performance.now();
+  if (!force && now - levelsFetchedAt < 1500) return;
+  levelsFetchedAt = now;
+  fetch('/api/levels')
+    .then((r) => r.json())
+    .then((list) => {
+      if (!Array.isArray(list)) return;
+      net.levelList = list;
+      if (net.game && net.game.phase === 'lobby') el.overlayCard.innerHTML = lobbyHTML(net.game);
+    })
+    .catch(() => {});
+}
+
+// En revenant sur l'onglet du jeu après avoir sauvegardé dans l'éditeur, on
+// rafraîchit la liste des niveaux → le nouveau apparaît « automatiquement ».
+window.addEventListener('focus', () => { if (net.game && net.game.phase === 'lobby') fetchLevels(true); });
+
+// L'hôte annonce les pars du builtin pour que le nb de trous s'affiche (le
+// serveur ne connaît pas la géométrie du builtin). Auto-limité : s'arrête dès
+// que le serveur a le bon holeCount.
+function maybeAnnounceBuiltin(g) {
+  if (isHost() && g.courseId === 'builtin' && g.holeCount !== BUILTIN_COURSE.length) {
+    send({ type: 'selectCourse', courseId: 'builtin', pars: BUILTIN_COURSE.map((c) => c.par) });
+  }
 }
 
 function playersListHTML(g, withReady) {
@@ -479,6 +743,23 @@ function playersListHTML(g, withReady) {
       <span class="pname">${esc(p.name)}${p.id === net.id ? ' (toi)' : ''}</span>
       <span class="tags">${tags.join(' ')}</span></li>`;
   }).join('') + '</ul>';
+}
+
+function courseSelectorHTML(g, host) {
+  const opts = [`<option value="builtin" ${g.courseId === 'builtin' ? 'selected' : ''}>Parcours classique (${BUILTIN_COURSE.length} trous)</option>`];
+  for (const l of net.levelList) {
+    opts.push(`<option value="${esc(l.id)}" ${g.courseId === l.id ? 'selected' : ''}>${esc(l.name)} — ${esc(l.author)} (${l.holeCount}t)</option>`);
+  }
+  // le parcours courant peut ne pas encore être dans la liste fetchée
+  if (g.courseId !== 'builtin' && !net.levelList.some((l) => l.id === g.courseId)) {
+    opts.push(`<option value="${esc(g.courseId)}" selected>${esc(g.courseName || 'Niveau')}</option>`);
+  }
+  return `
+    <div class="lobby-course">
+      <label>Parcours <select id="course-select" ${host ? '' : 'disabled'}>${opts.join('')}</select></label>
+      <button class="mini-btn" data-action="refresh-levels" title="Rafraîchir la liste">↻</button>
+      <button class="mini-btn" data-action="editor" title="Créer / éditer un niveau">✏️ Éditeur</button>
+    </div>`;
 }
 
 function lobbyHTML(g) {
@@ -493,6 +774,7 @@ function lobbyHTML(g) {
   return `
     <h2>⛳ Salon</h2>
     ${playersListHTML(g, true)}
+    ${courseSelectorHTML(g, host)}
     <div class="lobby-time">Temps / trou : <div class="time-row">${timeBtns}</div></div>
     <div class="lobby-time">Mode de jeu : <div class="time-row">${modeBtns}</div></div>
     <div class="lobby-actions">
@@ -564,6 +846,17 @@ el.overlayCard.addEventListener('click', (e) => {
   else if (a === 'time') { selectedTime = +btn.dataset.ms; send({ type: 'config', holeTimeMs: selectedTime }); }
   else if (a === 'mode') { send({ type: 'config', turnMode: btn.dataset.turn === '1' }); }
   else if (a === 'restart') send({ type: 'restart' });
+  else if (a === 'editor') window.open('editor.html', '_blank');
+  else if (a === 'refresh-levels') fetchLevels(true);
+});
+
+// Le sélecteur de parcours émet un 'change' (pas un 'click')
+el.overlayCard.addEventListener('change', (e) => {
+  if (e.target.id !== 'course-select') return;
+  const cid = e.target.value;
+  net.selectedCourseId = cid;
+  if (cid === 'builtin') send({ type: 'selectCourse', courseId: 'builtin', pars: BUILTIN_COURSE.map((c) => c.par) });
+  else send({ type: 'selectCourse', courseId: cid });
 });
 
 // --- Chrono / horloges ---
@@ -588,28 +881,24 @@ function updateClocks() {
 }
 
 // --- Rendu ---
-function roundRect(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
 function updateGhosts() {
   for (const p of net.positions.values()) {
+    // dead reckoning : on avance la cible avec la dernière vitesse connue,
+    // amortie par la friction, puis on lisse la position rendue vers elle.
+    // À chaque message 'pos', tx/ty et vx/vy sont resynchronisés sur le réel.
+    p.tx += (p.vx || 0); p.ty += (p.vy || 0);
+    p.vx = (p.vx || 0) * FRICTION; p.vy = (p.vy || 0) * FRICTION;
     p.x += (p.tx - p.x) * GHOST_LERP;
     p.y += (p.ty - p.y) * GHOST_LERP;
   }
 }
 
 function drawFx() {
-  // traînée
+  // traînée (couleur cosmétique)
+  const trailCol = net.trailColor || '#ffffff';
   for (const t of fx.trail) {
     ctx.globalAlpha = t.life * 0.35;
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = trailCol;
     ctx.beginPath(); ctx.arc(t.x, t.y, BALL_R * (0.4 + t.life * 0.5), 0, Math.PI * 2); ctx.fill();
   }
   // particules
@@ -621,32 +910,8 @@ function drawFx() {
   ctx.globalAlpha = 1;
 }
 
-function drawBoosters(h) {
-  for (const z of (h.boosters || [])) {
-    ctx.fillStyle = 'rgba(110,225,255,0.18)';
-    roundRect(z.x, z.y, z.w, z.h, 10); ctx.fill();
-    // flèches de direction
-    const ang = Math.atan2(z.ay, z.ax);
-    const cx = z.x + z.w / 2, cy = z.y + z.h / 2;
-    ctx.strokeStyle = 'rgba(180,240,255,0.7)'; ctx.lineWidth = 3;
-    for (let s = -1; s <= 1; s++) {
-      const ox = cx + Math.cos(ang + Math.PI / 2) * s * 18;
-      const oy = cy + Math.sin(ang + Math.PI / 2) * s * 18;
-      ctx.beginPath();
-      ctx.moveTo(ox - Math.cos(ang) * 12, oy - Math.sin(ang) * 12);
-      ctx.lineTo(ox + Math.cos(ang) * 12, oy + Math.sin(ang) * 12);
-      ctx.lineTo(ox + Math.cos(ang) * 12 - Math.cos(ang - 0.5) * 7, oy + Math.sin(ang) * 12 - Math.sin(ang - 0.5) * 7);
-      ctx.stroke();
-    }
-  }
-}
-
-function drawMovers(h, t) {
-  for (const w of currentMovers(h, t)) {
-    ctx.fillStyle = '#7a4a8c'; roundRect(w.x, w.y, w.w, w.h, 5); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.12)'; roundRect(w.x, w.y, w.w, 4, 2); ctx.fill();
-  }
-}
+// drawBoosters/drawMovers/drawIce/drawWind/drawBumpers/drawGates/drawPortals/
+// drawPowerups : voir render.js (via drawHoleScene).
 
 function drawTurnBanner() {
   const g = net.game;
@@ -658,7 +923,7 @@ function drawTurnBanner() {
   ctx.font = 'bold 16px system-ui'; ctx.textAlign = 'center';
   const w = ctx.measureText(label).width + 28;
   ctx.fillStyle = mine ? 'rgba(46,158,91,0.9)' : 'rgba(0,0,0,0.55)';
-  roundRect(W / 2 - w / 2, 12, w, 30, 8); ctx.fill();
+  roundRect(ctx, W / 2 - w / 2, 12, w, 30, 8); ctx.fill();
   ctx.fillStyle = '#fff'; ctx.fillText(label, W / 2, 32);
   ctx.textAlign = 'left';
   ctx.restore();
@@ -673,7 +938,7 @@ function drawGhosts() {
     if (!p || p.finished) continue;
     ctx.save();
     ctx.globalAlpha = 0.9;
-    ctx.fillStyle = p.color;
+    ctx.fillStyle = p.ballColor || p.color;
     ctx.beginPath(); ctx.arc(pos.x, pos.y, BALL_R, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = 2; ctx.stroke();
     ctx.globalAlpha = 1; ctx.fillStyle = '#fff';
@@ -687,36 +952,8 @@ function drawGhosts() {
 function draw() {
   const h = COURSE[state.hole];
 
-  ctx.fillStyle = '#2f8f4e';
-  ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = '#2b8347';
-  for (let i = 0; i < W; i += 64) ctx.fillRect(i, 0, 32, H);
-  ctx.strokeStyle = '#1d5e33'; ctx.lineWidth = 10;
-  ctx.strokeRect(5, 5, W - 10, H - 10);
-
-  for (const s of h.sand) { ctx.fillStyle = '#e3d08a'; roundRect(s.x, s.y, s.w, s.h, 14); ctx.fill(); }
-  for (const wt of h.water) {
-    ctx.fillStyle = '#2f78c4'; roundRect(wt.x, wt.y, wt.w, wt.h, 14); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.12)'; roundRect(wt.x + 8, wt.y + 8, wt.w - 16, 10, 6); ctx.fill();
-  }
-  drawBoosters(h);
-
-  ctx.fillStyle = '#0c130d';
-  ctx.beginPath(); ctx.arc(h.hole.x, h.hole.y, HOLE_R, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = '#ddd'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(h.hole.x, h.hole.y); ctx.lineTo(h.hole.x, h.hole.y - 42); ctx.stroke();
-  ctx.fillStyle = '#e63946';
-  ctx.beginPath();
-  ctx.moveTo(h.hole.x, h.hole.y - 42);
-  ctx.lineTo(h.hole.x + 24, h.hole.y - 34);
-  ctx.lineTo(h.hole.x, h.hole.y - 26);
-  ctx.fill();
-
-  for (const w of h.walls) {
-    ctx.fillStyle = '#5b3a21'; roundRect(w.x, w.y, w.w, w.h, 5); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(w.x, w.y, w.w, 4, 2); ctx.fill();
-  }
-  drawMovers(h, serverNow() / 1000);
+  // scène statique (partagée avec l'éditeur) : fond + tous les obstacles + trou
+  drawHoleScene(ctx, h, serverNow() / 1000, { takenPU: state.takenPU });
 
   if (state.aiming) {
     const b = state.ball;
@@ -742,7 +979,7 @@ function draw() {
   const b = state.ball;
   ctx.save();
   ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 3;
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = net.ballColor || '#ffffff';
   ctx.beginPath(); ctx.arc(b.x, b.y, BALL_R, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
   ctx.fillStyle = 'rgba(0,0,0,0.12)';
@@ -759,17 +996,28 @@ function draw() {
 }
 
 function loop() {
-  update();
-  updateGhosts();
-  updateFx();
-  draw();
+  const g = net.game;
+  // Tant que la géométrie du parcours sélectionné n'est pas chargée : écran de
+  // chargement, AUCUNE frame de jeu (évite le crash COURSE[state.hole]).
+  const notReady = g && (!net.courseReady || net.loadedCourseId !== g.courseId);
+  if (notReady) {
+    drawLoadingCourse();
+  } else {
+    update();
+    updateGhosts();
+    updateFx();
+    draw();
+  }
   updateClocks();
-  // diffuse ma position pendant le jeu (~12/s)
-  if (net.game && net.game.phase === 'playing' && !state.finished) {
+  updatePowerupHud();
+  // diffuse ma position ET ma vitesse pendant le jeu (~12/s) pour le dead reckoning
+  if (!notReady && g && g.phase === 'playing' && !state.finished) {
     const now = performance.now();
     if (now - net.lastPos > 80) {
       net.lastPos = now;
-      send({ type: 'pos', x: Math.round(state.ball.x), y: Math.round(state.ball.y) });
+      send({ type: 'pos',
+        x: Math.round(state.ball.x), y: Math.round(state.ball.y),
+        vx: Math.round(state.ball.vx * 10) / 10, vy: Math.round(state.ball.vy * 10) / 10 });
     }
   }
   requestAnimationFrame(loop);

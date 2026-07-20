@@ -1,0 +1,8 @@
+# Base de données des niveaux (générée au runtime par le serveur)
+levels.json
+levels.json.tmp
+
+# Divers
+node_modules/
+*.log
+.DS_Store

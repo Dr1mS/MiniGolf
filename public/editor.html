@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>✏️ Éditeur — Mini Golf</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    #ed-wrap { width: 100%; max-width: 1120px; }
+    #ed-top {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      margin-bottom: 10px;
+    }
+    #ed-top input[type="text"] {
+      background: rgba(0,0,0,0.3); border: 1px solid #2e5c40; color: #eafff0;
+      padding: 7px 10px; border-radius: 8px; font-size: 0.9rem;
+    }
+    #ed-name { width: 220px; }
+    #ed-author { width: 130px; }
+    #ed-status { font-size: 0.85rem; opacity: 0.9; }
+    #ed-status.ok { color: #7CFFA0; }
+    #ed-status.err { color: #ff8b8b; }
+    #ed-main { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+    #ed-canvas {
+      background: #2f8f4e; border-radius: 12px; cursor: crosshair;
+      box-shadow: 0 10px 40px rgba(0,0,0,0.5); touch-action: none;
+      max-width: 100%; height: auto;
+    }
+    #ed-side { width: 260px; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; }
+    .ed-panel { background: rgba(0,0,0,0.28); border-radius: 12px; padding: 10px 12px; }
+    .ed-panel h3 { font-size: 0.9rem; color: #7CFFA0; margin-bottom: 8px; }
+    .tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .tool-grid button {
+      padding: 7px 6px; font-size: 0.78rem; background: #3a4a40; text-align: left;
+    }
+    .tool-grid button.sel { background: #2e9e5b; }
+    .hole-tabs { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    .hole-tabs button { padding: 5px 10px; font-size: 0.8rem; background: #3a4a40; }
+    .hole-tabs button.sel { background: #2e9e5b; }
+    .ed-row { display: flex; align-items: center; gap: 6px; margin: 5px 0; font-size: 0.82rem; }
+    .ed-row label { flex: 1; }
+    .ed-row input[type="number"], .ed-row select {
+      width: 74px; background: rgba(0,0,0,0.3); border: 1px solid #2e5c40;
+      color: #eafff0; border-radius: 6px; padding: 4px 6px; font-size: 0.8rem;
+    }
+    .ed-row select { width: 96px; }
+    #ed-help { font-size: 0.76rem; opacity: 0.7; line-height: 1.5; }
+    #ed-help b { color: #9fd8b0; }
+  </style>
+</head>
+<body>
+  <div id="ed-wrap">
+    <div id="ed-top">
+      <h1 style="font-size:1.2rem;">✏️ Éditeur</h1>
+      <input id="ed-name" type="text" maxlength="40" placeholder="Nom du parcours">
+      <input id="ed-author" type="text" maxlength="16" placeholder="Auteur">
+      <button id="ed-save" class="primary">💾 Enregistrer</button>
+      <a href="index.html"><button class="ghost">▶ Retour au jeu</button></a>
+      <span id="ed-status"></span>
+    </div>
+
+    <div id="ed-main">
+      <canvas id="ed-canvas" width="800" height="560"></canvas>
+
+      <div id="ed-side">
+        <div class="ed-panel">
+          <h3>Outils</h3>
+          <div class="tool-grid" id="ed-tools"></div>
+        </div>
+
+        <div class="ed-panel">
+          <h3>Paramètres</h3>
+          <div id="ed-params"></div>
+        </div>
+
+        <div class="ed-panel">
+          <h3>Trous</h3>
+          <div class="hole-tabs" id="ed-holes"></div>
+          <div class="ed-row"><label>Par du trou</label>
+            <input id="ed-par" type="number" min="1" max="12" value="3"></div>
+        </div>
+
+        <div class="ed-panel" id="ed-help">
+          <b>Rectangles</b> (mur, sable, glace, eau, booster, vent, sas, mobile) : clic-glisser.<br>
+          <b>Points</b> (départ, trou, plot, bonus) : clic.<br>
+          <b>Portail</b> : deux clics (entrée puis sortie).<br>
+          <b>Sélection</b> : clic pour choisir, glisser pour déplacer, <b>Suppr</b> pour effacer.<br>
+          <b>Gomme</b> : clic sur un objet.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="render.js"></script>
+  <script src="editor.js"></script>
+</body>
+</html>

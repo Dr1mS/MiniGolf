@@ -59,6 +59,17 @@ h1 { font-size: 1.5rem; letter-spacing: 0.5px; }
 #net-status.off { color: #ff8b8b; }
 #net-status.on { color: #7CFFA0; }
 
+.hidden { display: none !important; }
+
+/* Sélecteurs cosmétiques (couleur de balle / traînée) */
+.skin-pickers { display: flex; align-items: center; gap: 12px; }
+.skin-pickers label { display: inline-flex; align-items: center; gap: 5px; opacity: 0.85; }
+.skin-pickers input[type="color"] {
+  width: 26px; height: 22px; padding: 0; border: 1px solid #2e5c40;
+  border-radius: 6px; background: rgba(0, 0, 0, 0.3); cursor: pointer;
+}
+#powerup-hud b { color: #ffd23f; }
+
 #stage {
   display: flex;
   gap: 12px;
@@ -213,3 +224,17 @@ button.primary { background: #2e9e5b; }
 .lobby-actions { display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .lobby-actions button { width: 100%; }
 #board li.muted, #board li.muted { opacity: 0.5; }
+
+/* Sélecteur de parcours dans le salon */
+.lobby-course {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  justify-content: center; margin-bottom: 14px; font-size: 0.9rem;
+}
+.lobby-course label { display: inline-flex; align-items: center; gap: 6px; }
+#course-select {
+  background: rgba(0, 0, 0, 0.3); color: #eafff0;
+  border: 1px solid #2e5c40; border-radius: 8px; padding: 6px 10px;
+  font-size: 0.85rem; max-width: 230px;
+}
+#course-select:disabled { opacity: 0.6; }
+.mini-btn { padding: 6px 10px; background: #3a4a40; font-size: 0.85rem; }

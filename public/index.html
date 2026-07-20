@@ -16,11 +16,16 @@
         <span>Par <b id="par">3</b></span>
         <span>Total <b id="total">0</b></span>
         <span>⏱ <b id="timer">--</b></span>
+        <span id="powerup-hud" class="hidden">🎁 <b id="powerup-name">—</b></span>
       </div>
     </header>
 
     <div id="net-bar">
       <label>Pseudo <input id="name-input" maxlength="16" placeholder="Ton nom"></label>
+      <span class="skin-pickers">
+        <label>Balle <input id="ball-color" type="color" value="#ffffff"></label>
+        <label>Traînée <input id="trail-color" type="color" value="#ffffff"></label>
+      </span>
       <span id="net-status" class="off">● Hors ligne</span>
     </div>
 
@@ -32,13 +37,15 @@
       </aside>
     </div>
 
-    <p id="hint">Clique sur la balle, tire vers l'arrière puis relâche pour jouer. Tout le monde joue le même trou avant le chrono !</p>
+    <p id="hint">Clique sur la balle, tire vers l'arrière puis relâche pour jouer. Ramasse les 🎁 bonus, évite l'eau, profite des rebonds et des portails !</p>
 
     <div id="overlay" class="hidden">
       <div class="card" id="overlay-card"></div>
     </div>
   </div>
 
+  <script src="render.js"></script>
+  <script src="course.js"></script>
   <script src="game.js"></script>
 </body>
 </html>
