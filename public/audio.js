@@ -90,6 +90,8 @@ const SFX = {
     tone(ac, { type: 'square', freq: 140, dur: 0.06, vol: 0.12, delay: 0.09 });
   },
   emote(ac) { tone(ac, { type: 'sine', freq: 700, to: 1050, dur: 0.09, vol: 0.09 }); },
+  jump(ac) { tone(ac, { type: 'sine', freq: 250, to: 720, dur: 0.18, vol: 0.13 }); },
+  mill(ac) { tone(ac, { type: 'square', freq: 200, to: 320, dur: 0.09, vol: 0.12 }); },
   win(ac) { [523, 659, 784, 1047].forEach((f, i) => tone(ac, { type: 'triangle', freq: f, dur: i === 3 ? 0.4 : 0.13, vol: 0.16, delay: i * 0.13 })); },
 };
 

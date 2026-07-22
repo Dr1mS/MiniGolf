@@ -16,6 +16,11 @@
 //   gates     : [{ x, y, w, h, dir }]            sas à sens unique ('up'|'down'|'left'|'right')
 //   portals   : [{ ax, ay, bx, by, r }]          paire de téléporteurs (bidirectionnel)
 //   movers    : [{ x, y, w, h, axis, range, period, phase }]  mur oscillant
+//   ramps     : [{ x, y, w, h }]                 tremplin 🛫 (la balle décolle selon sa vitesse)
+//   slopes    : [{ x, y, w, h, ax, ay }]         pente ⛰ (force continue, rendue en dégradé)
+//   mills     : [{ x, y, r, period, blades, phase }]  moulin 🎡 (pales tournantes)
+//   world     : { w, h }                         taille du terrain (défaut 800×560 ;
+//                                                plus grand -> caméra + minimap en jeu)
 //   powerups  : [{ id, x, y }]                   bonus MYSTÈRE 🎁 : le type
 //       (magnet/shield/speed/mulligan/bowling/freeze/bomb/invert/wall) est
 //       tiré au hasard PAR LE SERVEUR au ramassage, puis le jeton réapparaît.
@@ -114,6 +119,43 @@ let COURSE = [
     portals: [{ ax: 120, ay: 120, bx: 470, by: 470, r: 22 }],
     movers: [{ x: 630, y: 100, w: 26, h: 130, axis: 'y', range: 130, period: 3.2, phase: 0 }],
     powerups: [{ id: 0, x: 680, y: 430 }, { id: 1, x: 300, y: 90 }, { id: 2, x: 500, y: 300 }] },
+
+  // ---------- Trous 16 à 18 : saut, moulin, grand monde ----------
+
+  // 16 — Tremplin : une rivière trop large… sauf en la survolant. Prends de
+  // l'élan, roule sur le tremplin et la balle décolle par-dessus l'eau.
+  { par: 3, start: { x: 100, y: 280 }, hole: { x: 700, y: 280 },
+    water: [{ x: 340, y: 40, w: 130, h: 480 }],
+    ramps: [{ x: 210, y: 220, w: 100, h: 120 }],
+    sand: [{ x: 560, y: 400, w: 140, h: 110 }],
+    powerups: [{ id: 0, x: 620, y: 110 }] },
+
+  // 17 — Moulin : des pales tournantes gardent l'approche du trou.
+  { par: 3, start: { x: 100, y: 280 }, hole: { x: 660, y: 280 },
+    mills: [{ x: 450, y: 280, r: 85, period: 5, blades: 4, phase: 0 }],
+    walls: [{ x: 250, y: 0, w: 26, h: 170 }, { x: 250, y: 390, w: 26, h: 170 }],
+    powerups: [{ id: 0, x: 420, y: 80 }] },
+
+  // 18 — Grand voyage : monde 1600×1120 (caméra + minimap), pentes, tremplin
+  // au-dessus d'un lac, moulin final. Un vrai par 6 en plusieurs zones.
+  { par: 6, world: { w: 1600, h: 1120 }, start: { x: 140, y: 980 }, hole: { x: 1460, y: 140 },
+    walls: [
+      { x: 0, y: 760, w: 900, h: 28 },        // séparation zone départ
+      { x: 1100, y: 340, w: 28, h: 780 },     // couloir final
+      { x: 520, y: 300, w: 28, h: 320 },
+    ],
+    slopes: [
+      { x: 60, y: 820, w: 380, h: 240, ax: 0.09, ay: 0 },   // pousse vers la droite
+      { x: 1160, y: 500, w: 380, h: 260, ax: 0, ay: -0.07 },// remontée du couloir final
+    ],
+    sand: [{ x: 620, y: 820, w: 200, h: 160 }],
+    water: [{ x: 700, y: 300, w: 300, h: 380 }],
+    ramps: [{ x: 560, y: 640, w: 120, h: 100 }],            // saute le lac vers le nord-est
+    ice: [{ x: 1180, y: 120, w: 260, h: 220 }],
+    bumpers: [{ x: 1000, y: 180, r: 26 }, { x: 880, y: 120, r: 22 }],
+    mills: [{ x: 1330, y: 380, r: 90, period: 6, blades: 3, phase: 0 }],
+    portals: [{ ax: 160, ay: 120, bx: 480, by: 900, r: 24 }],
+    powerups: [{ id: 0, x: 300, y: 640 }, { id: 1, x: 1240, y: 900 }, { id: 2, x: 700, y: 120 }] },
 ];
 
 // Rend le parcours accessible aussi via window (robustesse selon l'ordre de chargement).

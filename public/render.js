@@ -22,6 +22,27 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+// Dimensions du monde d'un trou (défaut : la taille historique 800×560).
+// Un trou peut déclarer `world: { w, h }` pour un terrain plus grand que
+// l'écran (le jeu le suit alors à la caméra, l'éditeur zoome pour l'afficher).
+function holeWorld(h) {
+  const w = h && h.world;
+  return { w: (w && w.w) || 800, h: (w && w.h) || 560 };
+}
+
+// --- Rendu 2.5D : bloc extrudé (ombre portée + face latérale + face du haut) ---
+const WALL_EXTRUDE = 7;
+function drawWallBlock(ctx, w, topColor, sideColor, r) {
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';                       // ombre portée
+  roundRect(ctx, w.x + 4, w.y + 6, w.w, w.h, r); ctx.fill();
+  ctx.fillStyle = sideColor;                                // face latérale (base)
+  roundRect(ctx, w.x, w.y, w.w, w.h, r); ctx.fill();
+  ctx.fillStyle = topColor;                                 // dessus, décalé vers le haut
+  roundRect(ctx, w.x, w.y - WALL_EXTRUDE, w.w, w.h, r); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';                 // liseré lumineux
+  roundRect(ctx, w.x, w.y - WALL_EXTRUDE, w.w, 4, 2); ctx.fill();
+}
+
 // position courante d'un mur mobile (t = horloge en secondes)
 function moverRect(m, t) {
   const off = Math.sin((t / m.period) * Math.PI * 2 + m.phase) * m.range;
@@ -53,9 +74,93 @@ function drawBoosters(ctx, h) {
 }
 
 function drawMovers(ctx, h, t) {
-  for (const w of currentMovers(h, t)) {
-    ctx.fillStyle = '#7a4a8c'; roundRect(ctx, w.x, w.y, w.w, w.h, 5); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.12)'; roundRect(ctx, w.x, w.y, w.w, 4, 2); ctx.fill();
+  for (const w of currentMovers(h, t)) drawWallBlock(ctx, w, '#8a55a0', '#4e2c5c', 5);
+}
+
+// Tremplin 🛫 : rectangle qui fait décoller la balle (chevrons « saut »)
+function drawRamps(ctx, h) {
+  for (const z of (h.ramps || [])) {
+    ctx.fillStyle = '#caa64c'; roundRect(ctx, z.x, z.y, z.w, z.h, 8); ctx.fill();
+    ctx.fillStyle = 'rgba(120,80,20,0.5)'; roundRect(ctx, z.x, z.y + z.h - 6, z.w, 6, 3); ctx.fill();
+    const cx = z.x + z.w / 2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 3;
+    for (let k = 0; k < 3; k++) {
+      const cy = z.y + z.h / 2 + 10 - k * 9;
+      ctx.beginPath();
+      ctx.moveTo(cx - 9, cy + 5); ctx.lineTo(cx, cy - 3); ctx.lineTo(cx + 9, cy + 5);
+      ctx.stroke();
+    }
+  }
+}
+
+// Pente ⛰ : zone de force rendue en dégradé (sombre en haut de pente,
+// clair en bas) + chevrons dans le sens de la descente (= sens de la poussée).
+function drawSlopes(ctx, h) {
+  for (const s of (h.slopes || [])) {
+    const ang = Math.atan2(s.ay, s.ax);
+    const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+    const half = (Math.abs(Math.cos(ang)) * s.w + Math.abs(Math.sin(ang)) * s.h) / 2 || 1;
+    let fill = 'rgba(0,0,0,0.15)';
+    if (ctx.createLinearGradient) {
+      const g = ctx.createLinearGradient(cx - Math.cos(ang) * half, cy - Math.sin(ang) * half,
+        cx + Math.cos(ang) * half, cy + Math.sin(ang) * half);
+      if (g && g.addColorStop) {
+        g.addColorStop(0, 'rgba(0,0,0,0.22)');
+        g.addColorStop(1, 'rgba(255,255,255,0.14)');
+        fill = g;
+      }
+    }
+    ctx.fillStyle = fill; roundRect(ctx, s.x, s.y, s.w, s.h, 10); ctx.fill();
+    const dx = Math.cos(ang), dy = Math.sin(ang);
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 2;
+    for (let gx = s.x + 24; gx < s.x + s.w - 12; gx += 52) {
+      for (let gy = s.y + 24; gy < s.y + s.h - 12; gy += 52) {
+        ctx.beginPath();
+        ctx.moveTo(gx - dx * 9, gy - dy * 9);
+        ctx.lineTo(gx + dx * 9, gy + dy * 9);
+        ctx.lineTo(gx + dx * 9 - Math.cos(ang - 0.5) * 6, gy + dy * 9 - Math.sin(ang - 0.5) * 6);
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+// Moulin 🎡 : pales en rotation (l'angle vient de l'horloge serveur, comme
+// les movers → identique chez tous les joueurs). La physique échantillonne
+// les pales en petits cercles (cf. collideMills, game.js).
+function millAngle(m, t, i) {
+  const blades = m.blades || 4;
+  const period = m.period || 6;
+  // Réduire AVANT usage : t est une horloge epoch (~1,8e9 s) et ctx.rotate()
+  // travaille en float32 — non réduit, l'angle serait quantifié par pas
+  // énormes et le moulin paraîtrait immobile (les portails font pareil).
+  const spin = ((t % period) / period) * Math.PI * 2;
+  return spin + (m.phase || 0) + (i * Math.PI * 2) / blades;
+}
+function drawMills(ctx, h, t) {
+  for (const m of (h.mills || [])) {
+    const R = m.r || 70;
+    const blades = m.blades || 4;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.20)';                    // ombre du moulin
+    ctx.beginPath(); ctx.arc(m.x + 5, m.y + 7, 15, 0, Math.PI * 2); ctx.fill();
+    for (let i = 0; i < blades; i++) {
+      const a = millAngle(m, t, i);
+      ctx.save();
+      ctx.translate(m.x, m.y); ctx.rotate(a);
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      roundRect(ctx, 0, -6 + 5, R, 12, 6); ctx.fill();      // ombre de pale
+      ctx.fillStyle = '#a33c3c';
+      roundRect(ctx, 0, -6, R, 12, 6); ctx.fill();          // pale
+      ctx.fillStyle = 'rgba(255,255,255,0.25)';
+      roundRect(ctx, 0, -6, R, 4, 2); ctx.fill();
+      ctx.restore();
+    }
+    ctx.fillStyle = '#5b3a21';                              // moyeu
+    ctx.beginPath(); ctx.arc(m.x, m.y, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#8a5a2b';
+    ctx.beginPath(); ctx.arc(m.x, m.y, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
   }
 }
 
@@ -90,6 +195,8 @@ function drawWind(ctx, h, t) {
 function drawBumpers(ctx, h) {
   for (const m of (h.bumpers || [])) {
     const r = m.r || BUMPER_R;
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';                    // ombre (relief 2.5D)
+    ctx.beginPath(); ctx.arc(m.x + 4, m.y + 6, r, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#c23b86'; ctx.beginPath(); ctx.arc(m.x, m.y, r, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#ff8ec9'; ctx.beginPath(); ctx.arc(m.x, m.y, r * 0.58, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 3;
@@ -157,9 +264,12 @@ function drawPowerups(ctx, h, t, taken) {
 
 // Scène statique complète d'un trou (fond + tous les obstacles + trou).
 // opts.takenPU : Set d'ids de power-ups déjà pris (jeu) ; absent pour l'éditeur.
+// Dessine aux dimensions du MONDE du trou (holeWorld) — pas du canvas : le jeu
+// applique une translation caméra, l'éditeur une échelle d'ajustement.
 function drawHoleScene(ctx, h, t, opts) {
   opts = opts || {};
-  const W = ctx.canvas.width, H = ctx.canvas.height;
+  const wd = holeWorld(h);
+  const W = wd.w, H = wd.h;
 
   // pelouse rayée + bordure
   ctx.fillStyle = '#2f8f4e'; ctx.fillRect(0, 0, W, H);
@@ -168,6 +278,7 @@ function drawHoleScene(ctx, h, t, opts) {
   ctx.strokeStyle = '#1d5e33'; ctx.lineWidth = 10;
   ctx.strokeRect(5, 5, W - 10, H - 10);
 
+  drawSlopes(ctx, h); // relief du sol, sous tout le reste
   for (const s of (h.sand || [])) { ctx.fillStyle = '#e3d08a'; roundRect(ctx, s.x, s.y, s.w, s.h, 14); ctx.fill(); }
   drawIce(ctx, h);
   for (const wt of (h.water || [])) {
@@ -175,12 +286,15 @@ function drawHoleScene(ctx, h, t, opts) {
     ctx.fillStyle = 'rgba(255,255,255,0.12)'; roundRect(ctx, wt.x + 8, wt.y + 8, wt.w - 16, 10, 6); ctx.fill();
   }
   drawBoosters(ctx, h);
+  drawRamps(ctx, h);
   drawWind(ctx, h, t);
   drawPortals(ctx, h, t);
 
-  // trou + drapeau
+  // trou + drapeau (avec ombre du mât)
   ctx.fillStyle = '#0c130d';
   ctx.beginPath(); ctx.arc(h.hole.x, h.hole.y, HOLE_R, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(h.hole.x, h.hole.y); ctx.lineTo(h.hole.x + 14, h.hole.y + 10); ctx.stroke();
   ctx.strokeStyle = '#ddd'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(h.hole.x, h.hole.y); ctx.lineTo(h.hole.x, h.hole.y - 42); ctx.stroke();
   ctx.fillStyle = '#e63946';
@@ -192,11 +306,9 @@ function drawHoleScene(ctx, h, t, opts) {
 
   drawGates(ctx, h);
   drawBumpers(ctx, h);
-  for (const w of (h.walls || [])) {
-    ctx.fillStyle = '#5b3a21'; roundRect(ctx, w.x, w.y, w.w, w.h, 5); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.08)'; roundRect(ctx, w.x, w.y, w.w, 4, 2); ctx.fill();
-  }
+  for (const w of (h.walls || [])) drawWallBlock(ctx, w, '#6b4527', '#3a2010', 5);
   drawMovers(ctx, h, t);
+  drawMills(ctx, h, t);
   drawPowerups(ctx, h, t, opts.takenPU);
 }
 

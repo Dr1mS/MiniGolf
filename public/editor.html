@@ -78,14 +78,21 @@
           <div class="hole-tabs" id="ed-holes"></div>
           <div class="ed-row"><label>Par du trou</label>
             <input id="ed-par" type="number" min="1" max="12" value="3"></div>
+          <div class="ed-row"><label>Taille du terrain</label>
+            <select id="ed-world">
+              <option value="800x560">800×560</option>
+              <option value="1200x840">1200×840</option>
+              <option value="1600x1120">1600×1120</option>
+              <option value="2400x1680">2400×1680</option>
+            </select></div>
         </div>
 
         <div class="ed-panel" id="ed-help">
-          <b>Rectangles</b> (mur, sable, glace, eau, booster, vent, sas, mobile) : clic-glisser.<br>
-          <b>Points</b> (départ, trou, plot, bonus) : clic.<br>
+          <b>Rectangles</b> (mur, sable, glace, eau, booster, vent, sas, mobile, tremplin, pente) : clic-glisser.<br>
+          <b>Points</b> (départ, trou, plot, moulin, bonus) : clic.<br>
           <b>Portail</b> : deux clics (entrée puis sortie).<br>
           <b>Sélection</b> : clic pour choisir, glisser pour déplacer, <b>Suppr</b> pour effacer.<br>
-          <b>Gomme</b> : clic sur un objet.
+          <b>Gomme</b> : clic sur un objet. Les grands terrains s'affichent zoomés pour tenir à l'écran.
         </div>
       </div>
     </div>

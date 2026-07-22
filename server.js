@@ -245,6 +245,12 @@ function holeGeom() {
     : (levels.get(game.courseId) || {}).holes;
   return (holes && holes[game.hole]) || null;
 }
+// Dimensions du monde du trou en cours (pour clamper bombes/murs posés).
+function worldDims() {
+  const g = holeGeom();
+  const w = g && g.world;
+  return { w: (w && w.w) || CANVAS_W, h: (w && w.h) || CANVAS_H };
+}
 
 const MAX_IMPULSE = 26;        // vitesse max légitime d'une balle (~MAX_BALL_SPEED client)
 const GEOM_TOLERANCE = 160;    // marge généreuse : pos relayée toutes les ~80 ms
@@ -285,63 +291,78 @@ function takenPowerupsMsg() {
 // --- Validation stricte : on REJETTE (throw 400) ; les clients simulent cette
 // géométrie, donc un champ manquant crasherait tout le monde. ---
 function fail(msg) { const e = new Error(msg); e.status = 400; throw e; }
-function reqNum(v, lo, hi, name) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) fail(`${name} invalide`);
-  return clamp(n, lo, hi);
-}
 function optNum(v, lo, hi, def) {
   const n = Number(v);
   return Number.isFinite(n) ? clamp(n, lo, hi) : def;
 }
-function reqPoint(o, name) {
-  if (!o || typeof o !== 'object') fail(`${name} manquant`);
-  return { x: reqNum(o.x, 0, CANVAS_W, `${name}.x`), y: reqNum(o.y, 0, CANVAS_H, `${name}.y`) };
-}
 function arr(v) { return Array.isArray(v) ? v.slice(0, MAX_OBJS) : []; }
-function rect(o) {
-  return {
-    x: optNum(o && o.x, 0, CANVAS_W, 0), y: optNum(o && o.y, 0, CANVAS_H, 0),
-    w: optNum(o && o.w, 1, CANVAS_W, 10), h: optNum(o && o.h, 1, CANVAS_H, 10),
-  };
-}
 const GATE_DIRS = new Set(['up', 'down', 'left', 'right']);
+const MAX_WORLD_W = 3200, MAX_WORLD_H = 2240; // plafond des grands terrains
 
 function buildHole(h, i) {
   if (!h || typeof h !== 'object') fail(`trou ${i + 1} invalide`);
   const par = Number(h.par);
   if (!Number.isInteger(par) || par < 1 || par > 12) fail(`trou ${i + 1} : par invalide (1..12)`);
+
+  // Dimensions du MONDE de ce trou (défaut 800×560, bornées) — toutes les
+  // coordonnées ci-dessous sont validées/clampées par rapport à CE monde,
+  // pas au canvas : un grand terrain garde ses objets au-delà de 800 px.
+  const ww = optNum(h.world && h.world.w, CANVAS_W, MAX_WORLD_W, CANVAS_W);
+  const wh = optNum(h.world && h.world.h, CANVAS_H, MAX_WORLD_H, CANVAS_H);
+  const reqW = (v, hi, name) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) fail(`${name} invalide`);
+    return clamp(n, 0, hi);
+  };
+  const pointW = (o, name) => {
+    if (!o || typeof o !== 'object') fail(`${name} manquant`);
+    return { x: reqW(o.x, ww, `${name}.x`), y: reqW(o.y, wh, `${name}.y`) };
+  };
+  const rectW = (o) => ({
+    x: optNum(o && o.x, 0, ww, 0), y: optNum(o && o.y, 0, wh, 0),
+    w: optNum(o && o.w, 1, ww, 10), h: optNum(o && o.h, 1, wh, 10),
+  });
+  const rects = (v) => arr(v).map(rectW);
+  const forceZone = (o) => ({ ...rectW(o), ax: optNum(o && o.ax, -2, 2, 0), ay: optNum(o && o.ay, -2, 2, 0) });
+
   const out = {
     par,
-    start: reqPoint(h.start, `trou ${i + 1} départ`),
-    hole: reqPoint(h.hole, `trou ${i + 1} trou`),
+    start: pointW(h.start, `trou ${i + 1} départ`),
+    hole: pointW(h.hole, `trou ${i + 1} trou`),
   };
-  const rects = (v) => arr(v).map(rect);
+  if (ww !== CANVAS_W || wh !== CANVAS_H) out.world = { w: ww, h: wh };
   if (h.walls) out.walls = rects(h.walls);
   if (h.sand) out.sand = rects(h.sand);
   if (h.ice) out.ice = rects(h.ice);
   if (h.water) out.water = rects(h.water);
-  if (h.boosters) out.boosters = arr(h.boosters).map((o) => ({ ...rect(o), ax: optNum(o && o.ax, -2, 2, 0), ay: optNum(o && o.ay, -2, 2, 0) }));
-  if (h.wind) out.wind = arr(h.wind).map((o) => ({ ...rect(o), ax: optNum(o && o.ax, -2, 2, 0), ay: optNum(o && o.ay, -2, 2, 0) }));
-  if (h.bumpers) out.bumpers = arr(h.bumpers).map((o) => ({ x: reqNum(o && o.x, 0, CANVAS_W, 'bumper.x'), y: reqNum(o && o.y, 0, CANVAS_H, 'bumper.y'), r: optNum(o && o.r, 8, 60, 26) }));
+  if (h.ramps) out.ramps = rects(h.ramps);          // tremplins 🛫 (saut)
+  if (h.boosters) out.boosters = arr(h.boosters).map(forceZone);
+  if (h.wind) out.wind = arr(h.wind).map(forceZone);
+  if (h.slopes) out.slopes = arr(h.slopes).map(forceZone); // pentes ⛰
+  if (h.bumpers) out.bumpers = arr(h.bumpers).map((o) => ({ x: reqW(o && o.x, ww, 'bumper.x'), y: reqW(o && o.y, wh, 'bumper.y'), r: optNum(o && o.r, 8, 60, 26) }));
   if (h.gates) out.gates = arr(h.gates).map((o) => {
     if (!GATE_DIRS.has(o && o.dir)) fail('gate.dir invalide');
-    return { ...rect(o), dir: o.dir };
+    return { ...rectW(o), dir: o.dir };
   });
   if (h.portals) out.portals = arr(h.portals).map((o) => ({
-    ax: reqNum(o && o.ax, 0, CANVAS_W, 'portal.ax'), ay: reqNum(o && o.ay, 0, CANVAS_H, 'portal.ay'),
-    bx: reqNum(o && o.bx, 0, CANVAS_W, 'portal.bx'), by: reqNum(o && o.by, 0, CANVAS_H, 'portal.by'),
+    ax: reqW(o && o.ax, ww, 'portal.ax'), ay: reqW(o && o.ay, wh, 'portal.ay'),
+    bx: reqW(o && o.bx, ww, 'portal.bx'), by: reqW(o && o.by, wh, 'portal.by'),
     r: optNum(o && o.r, 8, 60, 22),
   }));
   if (h.movers) out.movers = arr(h.movers).map((o) => {
     if (o && o.axis !== 'x' && o.axis !== 'y') fail('mover.axis invalide');
-    return { ...rect(o), axis: o.axis, range: optNum(o.range, 0, CANVAS_W, 100), period: optNum(o.period, 0.5, 20, 3), phase: optNum(o.phase, -100, 100, 0) };
+    return { ...rectW(o), axis: o.axis, range: optNum(o.range, 0, ww, 100), period: optNum(o.period, 0.5, 20, 3), phase: optNum(o.phase, -100, 100, 0) };
   });
+  if (h.mills) out.mills = arr(h.mills).map((o) => ({ // moulins 🎡
+    x: reqW(o && o.x, ww, 'mill.x'), y: reqW(o && o.y, wh, 'mill.y'),
+    r: optNum(o && o.r, 30, 140, 70), period: optNum(o && o.period, 1, 20, 6),
+    blades: clamp(((o && o.blades) | 0) || 4, 2, 4), phase: optNum(o && o.phase, -100, 100, 0),
+  }));
   // bonus mystère : seule la POSITION compte (le type est tiré au ramassage) ;
   // un éventuel champ `kind` d'anciens niveaux est simplement ignoré.
   if (h.powerups) out.powerups = arr(h.powerups).map((o, k) => {
     if (!o || typeof o !== 'object') fail('powerup invalide');
-    return { id: k, x: reqNum(o.x, 0, CANVAS_W, 'powerup.x'), y: reqNum(o.y, 0, CANVAS_H, 'powerup.y') };
+    return { id: k, x: reqW(o.x, ww, 'powerup.x'), y: reqW(o.y, wh, 'powerup.y') };
   });
   return out;
 }
@@ -719,7 +740,8 @@ server.on('upgrade', (req, socket) => {
           }
         }
         client.x = nx; client.y = ny; client.posT = now;
-        broadcast({ type: 'pos', id, x: client.x, y: client.y, vx: +msg.vx || 0, vy: +msg.vy || 0 }, id);
+        broadcast({ type: 'pos', id, x: client.x, y: client.y, vx: +msg.vx || 0, vy: +msg.vy || 0,
+          z: clamp(+msg.z || 0, 0, 120) }, id); // z = altitude (saut)
         break;
       }
 
@@ -805,13 +827,15 @@ server.on('upgrade', (req, socket) => {
           client.lastEffect = now;
           client.gameStats.effects++;
           game.lastBombAt = now; // tolérance anti-téléportation (balles soufflées)
-          broadcast({ type: 'effect', kind: 'bomb', from: id, x: clamp(x, 0, CANVAS_W), y: clamp(y, 0, CANVAS_H) });
+          const wd = worldDims();
+          broadcast({ type: 'effect', kind: 'bomb', from: id, x: clamp(x, 0, wd.w), y: clamp(y, 0, wd.h) });
         } else if (k === 'wall') {
           const x = Number(msg.x), y = Number(msg.y), w = Number(msg.w), h = Number(msg.h);
           if (![x, y, w, h].every(Number.isFinite)) break;
           if (activeTempWalls().length >= MAX_TEMP_WALLS) break;
+          const wd = worldDims();
           const wall = {
-            x: clamp(x, 0, CANVAS_W), y: clamp(y, 0, CANVAS_H),
+            x: clamp(x, 0, wd.w), y: clamp(y, 0, wd.h),
             w: clamp(w, 10, 140), h: clamp(h, 10, 140),
             until: now + EFFECT_MS.wall,
           };

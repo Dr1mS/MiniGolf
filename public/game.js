@@ -31,12 +31,30 @@ const MAX_POWER = 16;
 const GHOST_LERP = 0.25;          // lissage des fantômes (0..1, plus haut = plus rapide)
 const BALL_RESTITUTION = 0.7;     // rebond boule-boule
 const MAX_BALL_SPEED = MAX_POWER * 1.5; // borne après impulsion reçue
+// --- Saut (axe Z, « fausse 3D ») ---
+const GRAVITY_Z = 0.55;           // gravité verticale (px/frame²)
+const RAMP_MIN_SPEED = 2;         // vitesse minimale pour décoller d'un tremplin
+const JUMP_VZ_MAX = 10;           // vitesse verticale max au décollage
+const AIR_COLLIDE_Z = 8;          // au-dessus de cette altitude, on survole tout
+const MILL_BLADE_R = 7;           // demi-épaisseur d'une pale de moulin (collision)
+
+// --- Monde + caméra : le terrain peut être plus grand que l'écran ---
+// (holeWorld vient de render.js ; pour un monde 800×560 la caméra reste à (0,0)
+// et TOUT se comporte exactement comme avant — invariant de non-régression.)
+const world = { w: W, h: H };
+const cam = { x: 0, y: 0 };
+function updateCam(snap) {
+  const tx = Math.max(0, Math.min(state.ball.x - W / 2, world.w - W));
+  const ty = Math.max(0, Math.min(state.ball.y - H / 2, world.h - H));
+  if (snap) { cam.x = tx; cam.y = ty; }
+  else { cam.x += (tx - cam.x) * 0.12; cam.y += (ty - cam.y) * 0.12; }
+}
 
 let state = {
   hole: 0,
   strokes: 0,
   total: 0,
-  ball: { x: 0, y: 0, vx: 0, vy: 0 },
+  ball: { x: 0, y: 0, vx: 0, vy: 0, z: 0, vz: 0 }, // z = altitude (saut)
   aiming: false,
   aimStart: null,
   aimCur: null,
@@ -93,9 +111,13 @@ function loadHole(i) {
   state.hole = i;
   state.strokes = 0;
   state.finished = false;
-  state.ball = { x: h.start.x, y: h.start.y, vx: 0, vy: 0 };
+  state.ball = { x: h.start.x, y: h.start.y, vx: 0, vy: 0, z: 0, vz: 0 };
   state.aiming = false;
   state.justShot = false;
+  // dimensions du monde de ce trou + caméra recalée dessus
+  const wd = holeWorld(h);
+  world.w = wd.w; world.h = wd.h;
+  updateCam(true);
   // remise à zéro des obstacles/bonus propres au trou
   state.portalCd = 0;
   state.preShot = null;
@@ -127,7 +149,8 @@ function loadHole(i) {
 function validateHole(h, i) {
   const warn = (m) => console.warn(`[Trou ${i + 1}] ${m}`);
   if (!h.start || !h.hole) { warn('start/hole manquant'); return; }
-  const inBounds = (p) => p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H;
+  const wd = holeWorld(h);
+  const inBounds = (p) => p.x >= 0 && p.x <= wd.w && p.y >= 0 && p.y <= wd.h;
   if (!inBounds(h.start)) warn('départ hors du terrain');
   if (!inBounds(h.hole)) warn('trou hors du terrain');
   for (const p of (h.portals || [])) {
@@ -144,7 +167,9 @@ function updateHud() {
 
 function moving() {
   const b = state.ball;
-  return Math.hypot(b.vx, b.vy) > STOP_SPEED;
+  // une balle en l'air est toujours « en mouvement » (pas de tir possible,
+  // la position continue d'être diffusée, la physique Z continue de tourner)
+  return Math.hypot(b.vx, b.vy) > STOP_SPEED || b.z > 0 || Math.abs(b.vz) > 0.01;
 }
 
 function canPlay() {
@@ -165,12 +190,15 @@ function aimDelta() {
 }
 
 // --- Entrées ---
+// Renvoie la position du pointeur en coordonnées MONDE (offset caméra inclus
+// ici, et seulement ici : tous les appelants — visée, pose de mur, lastMouse —
+// comparent à des coordonnées monde).
 function pointerPos(e) {
   const r = canvas.getBoundingClientRect();
   const p = e.touches ? e.touches[0] : e;
   return {
-    x: (p.clientX - r.left) * (W / r.width),
-    y: (p.clientY - r.top) * (H / r.height),
+    x: (p.clientX - r.left) * (W / r.width) + cam.x,
+    y: (p.clientY - r.top) * (H / r.height) + cam.y,
   };
 }
 
@@ -180,8 +208,8 @@ function tempWallRect(x, y) {
   const w = state.wallVertical ? TEMP_WALL_TH : TEMP_WALL_LEN;
   const h = state.wallVertical ? TEMP_WALL_LEN : TEMP_WALL_TH;
   return {
-    x: Math.max(0, Math.min(W - w, x - w / 2)),
-    y: Math.max(0, Math.min(H - h, y - h / 2)),
+    x: Math.max(0, Math.min(world.w - w, x - w / 2)),
+    y: Math.max(0, Math.min(world.h - h, y - h / 2)),
     w, h,
   };
 }
@@ -339,6 +367,26 @@ function collideBumper(b, m) {
   sfx('bumper');
 }
 
+// Moulin 🎡 : chaque pale est échantillonnée en petits cercles le long de sa
+// longueur (espacement < diamètre de contact → pas de tunnel), et chaque
+// échantillon réutilise collideBumper — réflexion + plafond de vitesse déjà
+// éprouvés. L'angle vient de l'horloge serveur (identique chez tous).
+function collideMills(b, h, t) {
+  for (const m of (h.mills || [])) {
+    const R = m.r || 70;
+    if (Math.hypot(b.x - m.x, b.y - m.y) > R + BALL_R + 6) continue; // trop loin
+    const before = b.vx * b.vx + b.vy * b.vy;
+    for (let i = 0; i < (m.blades || 4); i++) {
+      const a = millAngle(m, t, i);
+      const ca = Math.cos(a), sa = Math.sin(a);
+      for (let d = 0; d <= R; d += 10) {
+        collideBumper(b, { x: m.x + ca * d, y: m.y + sa * d, r: MILL_BLADE_R });
+      }
+    }
+    if (b.vx * b.vx + b.vy * b.vy !== before) sfx('mill');
+  }
+}
+
 // Le sas laisse passer la balle uniquement dans le sens `dir`.
 function gatePassable(b, g) {
   switch (g.dir) {
@@ -483,10 +531,12 @@ function useMulligan() {
 // reçue — le relais reste indispensable.
 function collideBalls(b) {
   if (!net.game) return;
+  if (b.z > AIR_COLLIDE_Z) return; // trop haut : on survole les autres balles
   const now = performance.now();
   const roster = new Map(net.game.players.map((p) => [p.id, p]));
   for (const [id, g] of net.positions) {
     if (id === net.id) continue;
+    if ((g.z || 0) > AIR_COLLIDE_Z) continue; // l'autre est en l'air
     const p = roster.get(id);
     if (!p || p.finished) continue;
     const dx = b.x - g.x, dy = b.y - g.y;
@@ -542,41 +592,78 @@ function update() {
 
   b.x += b.vx; b.y += b.vy;
 
+  // --- Saut (tremplins) : intégration verticale + atterrissage ---
+  if (b.z > 0 || b.vz !== 0) {
+    b.z += b.vz; b.vz -= GRAVITY_Z;
+    if (b.z <= 0) { // atterrissage : petit rebond puis retour au sol
+      b.z = 0;
+      if (b.vz < -2.5) { b.vz = -b.vz * 0.45; spawnBurst(b.x, b.y, '#cfe9d6', 6); sfx('bounce'); }
+      else b.vz = 0;
+    }
+  }
+  const airborne = b.z > 0;
+
   // traînée
-  fx.trail.push({ x: b.x, y: b.y, life: 1 });
+  fx.trail.push({ x: b.x, y: b.y - b.z, life: 1 });
   if (fx.trail.length > 22) fx.trail.shift();
 
-  // friction du sol : sable ralentit fort, glace freine à peine
-  let f = FRICTION;
-  if ((h.sand || []).some((s) => inRect(b.x, b.y, s))) f = SAND_FRICTION;
-  if ((h.ice || []).some((s) => inRect(b.x, b.y, s))) f = ICE_FRICTION;
-  b.vx *= f; b.vy *= f;
+  if (airborne) {
+    // en vol : quasi pas de freinage, aucune force ni surface du sol
+    b.vx *= 0.999; b.vy *= 0.999;
+  } else {
+    // friction du sol : sable ralentit fort, glace freine à peine
+    let f = FRICTION;
+    if ((h.sand || []).some((s) => inRect(b.x, b.y, s))) f = SAND_FRICTION;
+    if ((h.ice || []).some((s) => inRect(b.x, b.y, s))) f = ICE_FRICTION;
+    b.vx *= f; b.vy *= f;
 
-  // forces de zone : boosters (tapis) + vent
-  for (const z of (h.boosters || [])) if (inRect(b.x, b.y, z)) { b.vx += z.ax; b.vy += z.ay; }
-  for (const z of (h.wind || [])) if (inRect(b.x, b.y, z)) { b.vx += z.ax; b.vy += z.ay; }
+    // forces de zone : boosters (tapis) + vent + pentes
+    for (const z of (h.boosters || [])) if (inRect(b.x, b.y, z)) { b.vx += z.ax; b.vy += z.ay; }
+    for (const z of (h.wind || [])) if (inRect(b.x, b.y, z)) { b.vx += z.ax; b.vy += z.ay; }
+    for (const z of (h.slopes || [])) if (inRect(b.x, b.y, z)) { b.vx += z.ax; b.vy += z.ay; }
 
-  // aimant (power-up) : attire la balle vers le trou tant qu'il est actif
-  if (state.magnetUntil > serverNow()) {
-    const dxh = h.hole.x - b.x, dyh = h.hole.y - b.y;
-    const dm = Math.hypot(dxh, dyh) || 1;
-    b.vx += (dxh / dm) * 0.35; b.vy += (dyh / dm) * 0.35;
+    // tremplin 🛫 : décolle si on roule assez vite (direction conservée)
+    for (const rz of (h.ramps || [])) {
+      if (inRect(b.x, b.y, rz)) {
+        const sp = Math.hypot(b.vx, b.vy);
+        if (sp > RAMP_MIN_SPEED) {
+          b.vz = Math.min(JUMP_VZ_MAX, 3.5 + sp * 0.5);
+          b.z = 0.01; // en l'air dès la frame suivante
+          spawnBurst(b.x, b.y, '#ffe14d', 8);
+          sfx('jump');
+        }
+        break;
+      }
+    }
+
+    // aimant (power-up) : attire la balle vers le trou tant qu'il est actif
+    if (state.magnetUntil > serverNow()) {
+      const dxh = h.hole.x - b.x, dyh = h.hole.y - b.y;
+      const dm = Math.hypot(dxh, dyh) || 1;
+      b.vx += (dxh / dm) * 0.35; b.vy += (dyh / dm) * 0.35;
+    }
   }
 
+  // bords du MONDE (même en l'air : on ne sort pas du terrain)
   let edge = false;
   if (b.x < BALL_R) { b.x = BALL_R; b.vx *= -0.7; edge = true; }
-  if (b.x > W - BALL_R) { b.x = W - BALL_R; b.vx *= -0.7; edge = true; }
+  if (b.x > world.w - BALL_R) { b.x = world.w - BALL_R; b.vx *= -0.7; edge = true; }
   if (b.y < BALL_R) { b.y = BALL_R; b.vy *= -0.7; edge = true; }
-  if (b.y > H - BALL_R) { b.y = H - BALL_R; b.vy *= -0.7; edge = true; }
+  if (b.y > world.h - BALL_R) { b.y = world.h - BALL_R; b.vy *= -0.7; edge = true; }
   if (edge && Math.hypot(b.vx, b.vy) > 1) sfx('bounce');
 
-  collideWalls(b, t);
-  collideBalls(b);
-  applyPortals(b, h);
-  checkPowerups(b, h);
+  if (!airborne) {
+    collideWalls(b, t);
+    collideMills(b, h, t);
+    collideBalls(b);
+    applyPortals(b, h);
+  } else if (b.z <= AIR_COLLIDE_Z) {
+    collideBalls(b); // au ras du sol on touche encore les autres balles
+  }
+  checkPowerups(b, h); // les 🎁 flottent : ramassables même en sautant
 
-  if ((h.water || []).some((wt) => inRect(b.x, b.y, wt))) {
-    b.x = h.start.x; b.y = h.start.y; b.vx = 0; b.vy = 0;
+  if (!airborne && (h.water || []).some((wt) => inRect(b.x, b.y, wt))) {
+    b.x = h.start.x; b.y = h.start.y; b.vx = 0; b.vy = 0; b.z = 0; b.vz = 0;
     state.bowlingActive = false;
     sfx('splash');
     send({ type: 'event', kind: 'water' }); // stat « Poisson » 🌊
@@ -591,12 +678,14 @@ function update() {
     }
   }
 
-  const dh = Math.hypot(b.x - h.hole.x, b.y - h.hole.y);
-  if (dh < HOLE_R - 4 && Math.hypot(b.vx, b.vy) < 6) {
-    sink();
-  } else if (dh < HOLE_R && Math.hypot(b.vx, b.vy) < 9) {
-    b.vx += (h.hole.x - b.x) * 0.08;
-    b.vy += (h.hole.y - b.y) * 0.08;
+  if (!airborne) {
+    const dh = Math.hypot(b.x - h.hole.x, b.y - h.hole.y);
+    if (dh < HOLE_R - 4 && Math.hypot(b.vx, b.vy) < 6) {
+      sink();
+    } else if (dh < HOLE_R && Math.hypot(b.vx, b.vy) < 9) {
+      b.vx += (h.hole.x - b.x) * 0.08;
+      b.vy += (h.hole.y - b.y) * 0.08;
+    }
   }
 
   if (!moving()) {
@@ -613,6 +702,7 @@ function sink() {
   state.bowlingActive = false;
   sfx('sink');
   state.ball.vx = 0; state.ball.vy = 0;
+  state.ball.z = 0; state.ball.vz = 0;
   state.ball.x = COURSE[state.hole].hole.x;
   state.ball.y = COURSE[state.hole].hole.y;
   spawnBurst(state.ball.x, state.ball.y, net.color, 16);
@@ -813,14 +903,17 @@ function connect() {
     } else if (msg.type === 'pos') {
       // on stocke aussi la vitesse pour extrapoler le fantôme (dead reckoning)
       const cur = net.positions.get(msg.id);
-      if (cur) { cur.tx = msg.x; cur.ty = msg.y; cur.vx = msg.vx || 0; cur.vy = msg.vy || 0; }
-      else net.positions.set(msg.id, { x: msg.x, y: msg.y, tx: msg.x, ty: msg.y, vx: msg.vx || 0, vy: msg.vy || 0 });
+      if (cur) { cur.tx = msg.x; cur.ty = msg.y; cur.vx = msg.vx || 0; cur.vy = msg.vy || 0; cur.tz = msg.z || 0; }
+      else net.positions.set(msg.id, { x: msg.x, y: msg.y, tx: msg.x, ty: msg.y, vx: msg.vx || 0, vy: msg.vy || 0, z: msg.z || 0, tz: msg.z || 0 });
     } else if (msg.type === 'impulse') {
       // une autre balle m'a percuté : l'impulsion REMPLACE ma composante normale
       // (évite l'accumulation lors d'un léger chevauchement) — cf. collideBalls.
-      // Gelé ❄ ou en plein coup de bowling 🎳 : on encaisse sans bouger.
+      // Gelé ❄, en plein coup de bowling 🎳 ou en l'air 🛫 : on encaisse sans bouger
+      // (le rejet en vol évite toute divergence si les deux clients ne sont pas
+      // d'accord sur l'altitude — au pire un choc raté, jamais une désynchro).
       if (net.game && net.game.phase === 'playing' && !state.finished &&
-          state.frozenUntil <= serverNow() && !state.bowlingActive) {
+          state.frozenUntil <= serverNow() && !state.bowlingActive &&
+          state.ball.z <= AIR_COLLIDE_Z) {
         sfx('collide');
         const b = state.ball;
         const ix = msg.ix || 0, iy = msg.iy || 0;
@@ -1215,6 +1308,7 @@ function updateGhosts() {
     p.vx = (p.vx || 0) * FRICTION; p.vy = (p.vy || 0) * FRICTION;
     p.x += (p.tx - p.x) * GHOST_LERP;
     p.y += (p.ty - p.y) * GHOST_LERP;
+    p.z = (p.z || 0) + ((p.tz || 0) - (p.z || 0)) * GHOST_LERP; // altitude lissée
   }
 }
 
@@ -1268,22 +1362,29 @@ function drawGhosts() {
     if (id === net.id) continue;
     const p = roster.get(id);
     if (!p || p.finished) continue;
+    const gz = pos.z || 0;           // altitude (saut) : balle dessinée plus haut
+    const gy = pos.y - gz;
     ctx.save();
+    if (gz > 1) {                     // ombre au sol pendant le vol
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      const sh = Math.max(0.35, 1 - gz / 90);
+      ctx.beginPath(); ctx.ellipse(pos.x, pos.y + 3, BALL_R * sh, BALL_R * 0.6 * sh, 0, 0, Math.PI * 2); ctx.fill();
+    }
     ctx.globalAlpha = 0.9;
     ctx.fillStyle = p.ballColor || p.color;
-    ctx.beginPath(); ctx.arc(pos.x, pos.y, BALL_R, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(pos.x, gy, BALL_R, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = 2; ctx.stroke();
     ctx.globalAlpha = 1; ctx.fillStyle = '#fff';
     ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center';
-    ctx.fillText(p.name || '?', pos.x, pos.y - BALL_R - 5);
+    ctx.fillText(p.name || '?', pos.x, gy - BALL_R - 5);
     // badge des effets subis (gel / inversion)
     if (effectActive(id, p, 'frozenUntil')) {
       ctx.strokeStyle = '#7fd7ff'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(pos.x, pos.y, BALL_R + 3, 0, Math.PI * 2); ctx.stroke();
-      ctx.font = '13px system-ui'; ctx.fillText('❄', pos.x + BALL_R + 8, pos.y - 4);
+      ctx.beginPath(); ctx.arc(pos.x, gy, BALL_R + 3, 0, Math.PI * 2); ctx.stroke();
+      ctx.font = '13px system-ui'; ctx.fillText('❄', pos.x + BALL_R + 8, gy - 4);
     }
     if (effectActive(id, p, 'invertUntil')) {
-      ctx.font = '13px system-ui'; ctx.fillText('💫', pos.x - BALL_R - 8, pos.y - 4);
+      ctx.font = '13px system-ui'; ctx.fillText('💫', pos.x - BALL_R - 8, gy - 4);
     }
     ctx.textAlign = 'left';
     ctx.restore();
@@ -1323,11 +1424,11 @@ function drawEmotes() {
   for (const em of fx.emotes) {
     const age = (now - em.born) / 2200; // 0..1
     let x, y;
-    if (em.id === net.id) { x = state.ball.x; y = state.ball.y; }
+    if (em.id === net.id) { x = state.ball.x; y = state.ball.y - state.ball.z; }
     else {
       const pos = net.positions.get(em.id);
-      if (pos) { x = pos.x; y = pos.y; }
-      else { x = W / 2; y = 70; } // joueur sans position connue (salon…)
+      if (pos) { x = pos.x; y = pos.y - (pos.z || 0); }
+      else { x = cam.x + W / 2; y = cam.y + 70; } // joueur sans position connue (salon…)
     }
     ctx.save();
     ctx.globalAlpha = age < 0.7 ? 1 : Math.max(0, 1 - (age - 0.7) / 0.3);
@@ -1359,6 +1460,9 @@ function drawWallPreview() {
 function draw() {
   const h = COURSE[state.hole];
 
+  ctx.save();
+  ctx.translate(-Math.round(cam.x), -Math.round(cam.y)); // ---- espace MONDE ----
+
   // scène statique (partagée avec l'éditeur) : fond + tous les obstacles + trou
   drawHoleScene(ctx, h, serverNow() / 1000, { takenPU: takenPUSet() });
   drawTempWalls();
@@ -1388,37 +1492,46 @@ function draw() {
   drawGhosts();
 
   const b = state.ball;
+  const by = b.y - b.z; // altitude (saut) : la balle est dessinée plus haut
+  if (b.z > 1) {        // ombre au sol qui rétrécit en vol
+    const sh = Math.max(0.35, 1 - b.z / 90);
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath(); ctx.ellipse(b.x, b.y + 3, BALL_R * sh, BALL_R * 0.6 * sh, 0, 0, Math.PI * 2); ctx.fill();
+  }
   ctx.save();
   ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 3;
   ctx.fillStyle = net.ballColor || '#ffffff';
-  ctx.beginPath(); ctx.arc(b.x, b.y, BALL_R, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(b.x, by, BALL_R, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
   ctx.fillStyle = 'rgba(0,0,0,0.12)';
-  ctx.beginPath(); ctx.arc(b.x - 2, b.y - 2, BALL_R - 3, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(b.x - 2, by - 2, BALL_R - 3, 0, Math.PI * 2); ctx.fill();
 
   // état de MA balle : coup de bowling 🎳 / gelée 🧊 / visée inversée 💫
   if (state.bowlingActive || state.bowlingShots > 0) {
     ctx.strokeStyle = '#a98fff'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(b.x, b.y, BALL_R + 4, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(b.x, by, BALL_R + 4, 0, Math.PI * 2); ctx.stroke();
   }
   if (state.frozenUntil > serverNow()) {
     ctx.save();
     ctx.globalAlpha = 0.55; ctx.fillStyle = '#aee6ff';
-    ctx.beginPath(); ctx.arc(b.x, b.y, BALL_R + 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(b.x, by, BALL_R + 3, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = 1; ctx.fillStyle = '#fff';
     ctx.font = '14px system-ui'; ctx.textAlign = 'center';
-    ctx.fillText('🧊', b.x, b.y - BALL_R - 8);
+    ctx.fillText('🧊', b.x, by - BALL_R - 8);
     ctx.textAlign = 'left';
     ctx.restore();
   } else if (state.invertUntil > serverNow()) {
     ctx.font = '14px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
-    ctx.fillText('💫', b.x, b.y - BALL_R - 8);
+    ctx.fillText('💫', b.x, by - BALL_R - 8);
     ctx.textAlign = 'left';
   }
 
   drawRings();
   drawEmotes();
   drawWallPreview();
+
+  ctx.restore(); // ---- retour en espace ÉCRAN (HUD) ----
+
   drawTurnBanner();
 
   if (flashMsg && performance.now() < flashUntil) {
@@ -1426,6 +1539,67 @@ function draw() {
     ctx.fillText(flashMsg, W / 2 + 2, 82);
     ctx.fillStyle = '#fff'; ctx.fillText(flashMsg, W / 2, 80);
     ctx.textAlign = 'left';
+  }
+
+  drawMinimap();
+  drawOffscreenArrows();
+}
+
+// --- Minimap (uniquement quand le monde dépasse l'écran) ---
+function drawMinimap() {
+  if (world.w <= W && world.h <= H) return;
+  const h = COURSE[state.hole];
+  const scale = Math.min(150 / world.w, 105 / world.h);
+  const mw = world.w * scale, mh = world.h * scale;
+  const ox = W - mw - 12, oy = H - mh - 12;
+  ctx.save();
+  ctx.globalAlpha = 0.88;
+  ctx.fillStyle = '#1a3524';
+  roundRect(ctx, ox - 3, oy - 3, mw + 6, mh + 6, 6); ctx.fill();
+  ctx.fillStyle = '#2f8f4e'; ctx.fillRect(ox, oy, mw, mh);
+  ctx.fillStyle = '#2f78c4';
+  for (const wt of (h.water || [])) ctx.fillRect(ox + wt.x * scale, oy + wt.y * scale, Math.max(2, wt.w * scale), Math.max(2, wt.h * scale));
+  ctx.fillStyle = '#5b3a21';
+  for (const w of (h.walls || [])) ctx.fillRect(ox + w.x * scale, oy + w.y * scale, Math.max(1.5, w.w * scale), Math.max(1.5, w.h * scale));
+  // trou (drapeau) + balles
+  ctx.fillStyle = '#e63946';
+  ctx.beginPath(); ctx.arc(ox + h.hole.x * scale, oy + h.hole.y * scale, 3, 0, Math.PI * 2); ctx.fill();
+  if (net.game) {
+    const roster = new Map(net.game.players.map((p) => [p.id, p]));
+    for (const [id, pos] of net.positions) {
+      if (id === net.id) continue;
+      const p = roster.get(id);
+      if (!p || p.finished) continue;
+      ctx.fillStyle = p.ballColor || p.color;
+      ctx.beginPath(); ctx.arc(ox + pos.x * scale, oy + pos.y * scale, 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(ox + state.ball.x * scale, oy + state.ball.y * scale, 2.8, 0, Math.PI * 2); ctx.fill();
+  // cadre de la caméra
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1;
+  ctx.strokeRect(ox + cam.x * scale, oy + cam.y * scale, W * scale, H * scale);
+  ctx.restore();
+}
+
+// --- Flèches vers les balles adverses hors-écran (grands mondes) ---
+function drawOffscreenArrows() {
+  if (!net.game || (world.w <= W && world.h <= H)) return;
+  const roster = new Map(net.game.players.map((p) => [p.id, p]));
+  for (const [id, pos] of net.positions) {
+    if (id === net.id) continue;
+    const p = roster.get(id);
+    if (!p || p.finished) continue;
+    const sx = pos.x - cam.x, sy = pos.y - cam.y;
+    if (sx >= 0 && sx <= W && sy >= 0 && sy <= H) continue; // visible
+    const ex = Math.max(22, Math.min(W - 22, sx));
+    const ey = Math.max(22, Math.min(H - 22, sy));
+    const ang = Math.atan2(sy - ey, sx - ex);
+    ctx.save();
+    ctx.translate(ex, ey); ctx.rotate(ang);
+    ctx.fillStyle = p.ballColor || p.color;
+    ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-5, -6); ctx.lineTo(-5, 6); ctx.fill();
+    ctx.restore();
   }
 }
 
@@ -1440,6 +1614,7 @@ function loop() {
     update();
     updateGhosts();
     updateFx();
+    updateCam(); // caméra suit la balle (immobile sur un monde 800×560)
     draw();
   }
   updateClocks();
@@ -1451,7 +1626,8 @@ function loop() {
       net.lastPos = now;
       send({ type: 'pos',
         x: Math.round(state.ball.x), y: Math.round(state.ball.y),
-        vx: Math.round(state.ball.vx * 10) / 10, vy: Math.round(state.ball.vy * 10) / 10 });
+        vx: Math.round(state.ball.vx * 10) / 10, vy: Math.round(state.ball.vy * 10) / 10,
+        z: Math.round(state.ball.z) });
     }
   }
   requestAnimationFrame(loop);
