@@ -124,10 +124,12 @@ let COURSE = [
 
   // 16 — Tremplin : une rivière trop large… sauf en la survolant. Prends de
   // l'élan, roule sur le tremplin et la balle décolle par-dessus l'eau.
+  // Le bunker de sable derrière la rivière rattrape les tirs trop puissants
+  // (sinon la balle re-roulerait dans l'eau au retour).
   { par: 3, start: { x: 100, y: 280 }, hole: { x: 700, y: 280 },
     water: [{ x: 340, y: 40, w: 130, h: 480 }],
     ramps: [{ x: 210, y: 220, w: 100, h: 120 }],
-    sand: [{ x: 560, y: 400, w: 140, h: 110 }],
+    sand: [{ x: 480, y: 190, w: 170, h: 180 }],
     powerups: [{ id: 0, x: 620, y: 110 }] },
 
   // 17 — Moulin : des pales tournantes gardent l'approche du trou.

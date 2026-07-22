@@ -54,8 +54,9 @@
       <h1 style="font-size:1.2rem;">✏️ Éditeur</h1>
       <input id="ed-name" type="text" maxlength="40" placeholder="Nom du parcours">
       <input id="ed-author" type="text" maxlength="16" placeholder="Auteur">
+      <button id="ed-test">▶ Tester</button>
       <button id="ed-save" class="primary">💾 Enregistrer</button>
-      <a href="index.html"><button class="ghost">▶ Retour au jeu</button></a>
+      <a href="index.html"><button class="ghost">⛳ Retour au jeu</button></a>
       <span id="ed-status"></span>
     </div>
 
@@ -92,13 +93,15 @@
           <b>Points</b> (départ, trou, plot, moulin, bonus) : clic.<br>
           <b>Portail</b> : deux clics (entrée puis sortie).<br>
           <b>Sélection</b> : clic pour choisir, glisser pour déplacer, <b>Suppr</b> pour effacer.<br>
-          <b>Gomme</b> : clic sur un objet. Les grands terrains s'affichent zoomés pour tenir à l'écran.
+          <b>Gomme</b> : clic sur un objet. Les grands terrains s'affichent zoomés pour tenir à l'écran.<br>
+          <b>▶ Tester</b> : joue le trou courant avec la vraie physique (R : replacer la balle, Échap : quitter).
         </div>
       </div>
     </div>
   </div>
 
   <script src="render.js"></script>
+  <script src="audio.js"></script>
   <script src="editor.js"></script>
 </body>
 </html>

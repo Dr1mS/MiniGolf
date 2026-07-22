@@ -20,23 +20,13 @@ const el = {
 
 // HOLE_R, BUMPER_R, PU_R, roundRect, moverRect/currentMovers et les
 // fonctions draw* de terrain vivent désormais dans render.js (chargé avant).
-const BALL_R = 9;
-const FRICTION = 0.985;
-const SAND_FRICTION = 0.90;
-const ICE_FRICTION = 0.997;       // glace : freine à peine
-const BUMPER_BOOST = 1.35;        // gain d'énergie au rebond sur un plot
-const PORTAL_COOLDOWN = 350;      // ms d'immunité après téléportation (anti-boucle)
-const STOP_SPEED = 0.12;
-const MAX_POWER = 16;
+// Les constantes physiques (BALL_R, FRICTION, STOP_SPEED, MAX_POWER,
+// MAX_BALL_SPEED, GRAVITY_Z, MILL_BLADE_R…) vivent dans render.js : elles
+// sont PARTAGÉES avec le mode test de l'éditeur (une seule source de vérité).
+// Ne restent ici que les constantes purement réseau/multijoueur :
 const GHOST_LERP = 0.25;          // lissage des fantômes (0..1, plus haut = plus rapide)
 const BALL_RESTITUTION = 0.7;     // rebond boule-boule
-const MAX_BALL_SPEED = MAX_POWER * 1.5; // borne après impulsion reçue
-// --- Saut (axe Z, « fausse 3D ») ---
-const GRAVITY_Z = 0.55;           // gravité verticale (px/frame²)
-const RAMP_MIN_SPEED = 2;         // vitesse minimale pour décoller d'un tremplin
-const JUMP_VZ_MAX = 10;           // vitesse verticale max au décollage
-const AIR_COLLIDE_Z = 8;          // au-dessus de cette altitude, on survole tout
-const MILL_BLADE_R = 7;           // demi-épaisseur d'une pale de moulin (collision)
+const AIR_COLLIDE_Z = 8;          // au-dessus de cette altitude, on survole les balles
 
 // --- Monde + caméra : le terrain peut être plus grand que l'écran ---
 // (holeWorld vient de render.js ; pour un monde 800×560 la caméra reste à (0,0)

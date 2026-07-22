@@ -7,6 +7,24 @@
 const HOLE_R = 16;               // rayon du trou (partagé rendu + physique)
 const BUMPER_R = 26;             // rayon par défaut d'un plot
 const PU_R = 14;                 // rayon d'un jeton de power-up
+
+// --- Constantes PHYSIQUES partagées (jeu + mode test de l'éditeur) ---
+// Une seule source de vérité : si on retouche une valeur ici, le jeu ET le
+// test de l'éditeur changent ensemble (sinon l'aperçu mentirait au créateur).
+// game.js ne doit PAS les redéclarer (portée globale partagée -> SyntaxError).
+const BALL_R = 9;
+const FRICTION = 0.985;
+const SAND_FRICTION = 0.90;
+const ICE_FRICTION = 0.997;       // glace : freine à peine
+const BUMPER_BOOST = 1.35;        // gain d'énergie au rebond sur un plot
+const PORTAL_COOLDOWN = 350;      // ms d'immunité après téléportation (anti-boucle)
+const STOP_SPEED = 0.12;
+const MAX_POWER = 16;
+const MAX_BALL_SPEED = MAX_POWER * 1.5; // borne de vitesse (impulsions, plots…)
+const GRAVITY_Z = 0.55;           // gravité verticale du saut (px/frame²)
+const RAMP_MIN_SPEED = 2;         // vitesse minimale pour décoller d'un tremplin
+const JUMP_VZ_MAX = 10;           // vitesse verticale max au décollage
+const MILL_BLADE_R = 7;           // demi-épaisseur d'une pale de moulin (collision)
 // Les bonus sont des boîtes MYSTÈRE : le type (aimant, bombe, gel…) est tiré
 // au hasard par le serveur au moment du ramassage — le jeton est donc rendu
 // pareil partout : un 🎁 avec un anneau arc-en-ciel.
