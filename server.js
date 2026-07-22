@@ -157,7 +157,7 @@ function career(key) {
   return c;
 }
 
-const freshGameStats = () => ({ holesInOne: 0, water: 0, collisions: 0, effects: 0 });
+const freshGameStats = () => ({ holesInOne: 0, water: 0, collisions: 0, effects: 0, suspect: 0 });
 
 // Fusionne les stats de la partie dans le palmarès + calcule les trophées.
 // Ne compte que les vraies parties (≥ 2 joueurs) : le solo n'inflate rien.
@@ -180,6 +180,7 @@ function finalizeStats() {
     ca.water += c.gameStats.water;
     ca.collisions += c.gameStats.collisions;
     ca.effects += c.gameStats.effects;
+    ca.suspect = (ca.suspect || 0) + c.gameStats.suspect; // le casier suit 🤡
   }
   saveStats();
 }
@@ -198,6 +199,7 @@ function computeTrophies(players) {
   top('water', '🌊', 'Poisson');
   top('collisions', '🥊', 'Brute');
   top('effects', '😈', 'Vilain');
+  top('suspect', '🤡', 'Tricheur'); // la honte publique, très efficace entre collègues
   return out;
 }
 
@@ -211,7 +213,67 @@ const activeTempWalls = () => (game.tempWalls = game.tempWalls.filter((w) => w.u
 const PU_RESPAWN_MS = 10000;
 const PU_POOL = ['magnet', 'shield', 'speed', 'mulligan',
   'bowling', 'freeze', 'bomb', 'invert', 'wall'];
-const rollPowerup = () => PU_POOL[Math.floor(Math.random() * PU_POOL.length)];
+// Hook de test (sondes) : GOLF_TEST_DETERMINISTIC=1 -> tirage cyclique prévisible.
+const TEST_MODE = !!process.env.GOLF_TEST_DETERMINISTIC;
+let puRollIdx = 0;
+const rollPowerup = () => TEST_MODE
+  ? PU_POOL[puRollIdx++ % PU_POOL.length]
+  : PU_POOL[Math.floor(Math.random() * PU_POOL.length)];
+
+// ==================== Anticheat niveau 1 (serveur arbitre) ====================
+// Le jeu reste client-autoritatif ; on rend simplement les états IMPOSSIBLES
+// détectables : téléportation, score sous-déclaré, impulsion démesurée, bonus
+// ramassé de loin, effet utilisé sans avoir tiré le bonus. Les coups suspects
+// ne bloquent pas la partie (pas de faux positif rageant) : ils sont annoncés
+// à tous (🚨) et valent le trophée 🤡 Tricheur. Limite assumée : un client qui
+// sous-déclare ses 'stroke' EN DIRECT ou un aimbot restent indétectables sans
+// physique serveur (niveau 2).
+
+// Géométrie du parcours builtin : course.js est un fichier de données pur, on
+// l'évalue côté serveur pour connaître trous/portails/bonus (comme les clients).
+let BUILTIN_HOLES = null;
+try {
+  const src = fs.readFileSync(path.join(ROOT, 'course.js'), 'utf8');
+  BUILTIN_HOLES = new Function(src + '\n;return COURSE;')();
+  if (!Array.isArray(BUILTIN_HOLES) || !BUILTIN_HOLES.length) BUILTIN_HOLES = null;
+} catch (e) { console.error('course.js illisible (vérifs géométriques désactivées):', e.message); }
+
+// Géométrie du trou en cours (builtin ou niveau custom) ; null = pas de verdict.
+function holeGeom() {
+  const holes = game.courseId === 'builtin'
+    ? BUILTIN_HOLES
+    : (levels.get(game.courseId) || {}).holes;
+  return (holes && holes[game.hole]) || null;
+}
+
+const MAX_IMPULSE = 26;        // vitesse max légitime d'une balle (~MAX_BALL_SPEED client)
+const GEOM_TOLERANCE = 160;    // marge généreuse : pos relayée toutes les ~80 ms
+const TELEPORT_MIN = 160;      // déplacement minimal pour envisager une téléportation
+
+function suspect(c, reason) {
+  if (c.gameStats) c.gameStats.suspect = (c.gameStats.suspect || 0) + 1;
+  const now = Date.now();
+  if (now - (c.lastSuspectAt || 0) > 3000) { // pas de spam d'alertes
+    c.lastSuspectAt = now;
+    broadcast({ type: 'suspect', id: c.id, name: c.name, reason });
+  }
+}
+
+// Un grand saut de position est-il légitime ? (portail, retour à l'eau,
+// début de trou, souffle de bombe — ou géométrie inconnue : pas de verdict)
+function legitJump(c, nx, ny, now) {
+  if (now - (game.holeStartAt || 0) < 2500) return true;
+  if (now - (game.lastBombAt || 0) < 2000) return true;
+  const geom = holeGeom();
+  if (!geom) return true;
+  if (geom.start && Math.hypot(nx - geom.start.x, ny - geom.start.y) < 60) return true; // plouf/reset
+  for (const p of (geom.portals || [])) {
+    const r = (p.r || 22) + 100;
+    if (Math.hypot(c.x - p.ax, c.y - p.ay) < r || Math.hypot(c.x - p.bx, c.y - p.by) < r ||
+        Math.hypot(nx - p.ax, ny - p.ay) < r || Math.hypot(nx - p.bx, ny - p.by) < r) return true;
+  }
+  return false;
+}
 // jetons actuellement « pris » (en attente de réapparition)
 function takenPowerupsMsg() {
   const now = Date.now();
@@ -423,12 +485,15 @@ function startHole(i) {
   game.phase = 'playing';
   game.hole = i;
   game.holeEndsAt = Date.now() + game.holeTimeMs;
+  game.holeStartAt = Date.now();  // tolérance anticheat en début de trou
   game.powerupsTaken = new Map(); // les bonus du nouveau trou sont tous libres
   game.finishOrder = [];          // ordre d'arrivée (mode course)
   game.tempWalls = [];            // les murs posés ne survivent pas au trou
   for (const c of clients.values()) {
     c.strokes = 0; c.finished = false;
     c.frozenUntil = 0; c.invertUntil = 0; // les effets ne survivent pas au trou
+    c.allow = { freeze: 0, bomb: 0, invert: 0, wall: 0 }; // droits d'effets (anticheat)
+    c.posT = 0; // repart sans historique de position (anti-téléportation)
   }
   if (game.turnMode) {
     const ids = [...clients.keys()].sort((a, b) => a - b);
@@ -544,6 +609,8 @@ server.on('upgrade', (req, socket) => {
     frozenUntil: 0, invertUntil: 0,
     careerRef: career(statsKey(req, socket)), // stats persistantes (clé = IP LAN)
     gameStats: freshGameStats(),
+    allow: { freeze: 0, bomb: 0, invert: 0, wall: 0 }, // droits d'effets (anticheat)
+    posT: 0,
   };
   // un joueur qui arrive en cours de partie peut jouer le trou en cours
   if (game.phase === 'playing') { client.finished = false; client.strokes = 0; }
@@ -639,10 +706,22 @@ server.on('upgrade', (req, socket) => {
         if (isHost && game.phase === 'results') restartToLobby();
         break;
 
-      case 'pos': // position + vitesse de balle (léger, relayé pour le dead reckoning)
-        client.x = msg.x | 0; client.y = msg.y | 0;
+      case 'pos': { // position + vitesse de balle (léger, relayé pour le dead reckoning)
+        const nx = msg.x | 0, ny = msg.y | 0;
+        const now = Date.now();
+        // anti-téléportation : déplacement impossible entre deux pos rapprochées
+        if (client.posT && game.phase === 'playing' && !client.finished) {
+          const dt = now - client.posT;
+          const d = Math.hypot(nx - client.x, ny - client.y);
+          // vitesse max ~24 px/frame à 60 fps ≈ 1,45 px/ms, marge comprise
+          if (d > TELEPORT_MIN && d > 30 + 1.6 * dt && !legitJump(client, nx, ny, now)) {
+            suspect(client, 'téléportation');
+          }
+        }
+        client.x = nx; client.y = ny; client.posT = now;
         broadcast({ type: 'pos', id, x: client.x, y: client.y, vx: +msg.vx || 0, vy: +msg.vy || 0 }, id);
         break;
+      }
 
       case 'setSkin': // couleurs cosmétiques (balle / traînée)
         client.ballColor = safeColor(msg.ballColor, client.ballColor);
@@ -650,26 +729,43 @@ server.on('upgrade', (req, socket) => {
         broadcastGameState();
         break;
 
-      case 'claimPowerup': // arbitrage par id : premier arrivé, premier servi.
+      case 'claimPowerup': { // arbitrage par id : premier arrivé, premier servi.
         // Le serveur TIRE le type au hasard (bonus mystère) et fixe l'heure de
         // réapparition — personne ne peut prédire ni dupliquer un bonus.
-        if (game.phase === 'playing' && (msg.hole | 0) === game.hole) {
-          const pid = msg.id | 0;
-          const now = Date.now();
-          if ((game.powerupsTaken.get(pid) || 0) <= now) {
-            const until = now + PU_RESPAWN_MS;
-            game.powerupsTaken.set(pid, until);
-            broadcast({ type: 'powerupTaken', hole: game.hole, id: pid, by: id, kind: rollPowerup(), until });
+        if (game.phase !== 'playing' || (msg.hole | 0) !== game.hole) break;
+        const pid = msg.id | 0;
+        const now = Date.now();
+        // anticheat : le bonus doit exister et la balle être dessus (à la marge près)
+        const geom = holeGeom();
+        if (geom) {
+          const pu = (geom.powerups || []).find((p) => p.id === pid);
+          if (!pu) { suspect(client, 'bonus inexistant'); break; }
+          if (Math.hypot(client.x - pu.x, client.y - pu.y) > GEOM_TOLERANCE) {
+            suspect(client, 'bonus ramassé de loin'); break;
           }
         }
+        if ((game.powerupsTaken.get(pid) || 0) <= now) {
+          const until = now + PU_RESPAWN_MS;
+          const kind = rollPowerup();
+          // droit d'utiliser l'effet correspondant (anticheat des 'effect')
+          if (client.allow[kind] != null) client.allow[kind]++;
+          game.powerupsTaken.set(pid, until);
+          broadcast({ type: 'powerupTaken', hole: game.hole, id: pid, by: id, kind, until });
+        }
         break;
+      }
 
       case 'impulse': // collision : pousser la balle d'un autre joueur
         if (game.phase === 'playing') {
           const t = clients.get(msg.target | 0);
           if (t && t.socket.writable && !t.finished) {
+            // anticheat : magnitude bornée à la vitesse max du jeu avant relais
+            let ix = +msg.ix || 0, iy = +msg.iy || 0;
+            const im = Math.hypot(ix, iy);
+            if (im > MAX_IMPULSE * 2.5) suspect(client, 'impulsion démesurée');
+            if (im > MAX_IMPULSE) { ix = (ix / im) * MAX_IMPULSE; iy = (iy / im) * MAX_IMPULSE; }
             client.gameStats.collisions++; // stat « Brute » : chocs infligés
-            send(t.socket, { type: 'impulse', from: id, ix: +msg.ix || 0, iy: +msg.iy || 0 });
+            send(t.socket, { type: 'impulse', from: id, ix, iy });
           }
         }
         break;
@@ -690,19 +786,25 @@ server.on('upgrade', (req, socket) => {
         const now = Date.now();
         if (now - (client.lastEffect || 0) < 250) break; // anti-spam léger
         const k = msg.kind;
+        // anticheat : il faut avoir tiré ce kind d'une boîte 🎁 sur ce trou
+        if (client.allow[k] == null) break; // kind inconnu
+        if (client.allow[k] <= 0) { suspect(client, 'effet sans bonus'); break; }
         if (k === 'freeze' || k === 'invert') {
           const t = clients.get(msg.target | 0);
           if (!t || t.finished) break;
           const until = now + EFFECT_MS[k];
           if (k === 'freeze') t.frozenUntil = until; else t.invertUntil = until;
+          client.allow[k]--;
           client.lastEffect = now;
           client.gameStats.effects++;
           broadcast({ type: 'effect', kind: k, from: id, target: t.id, until });
         } else if (k === 'bomb') {
           const x = Number(msg.x), y = Number(msg.y);
           if (!Number.isFinite(x) || !Number.isFinite(y)) break;
+          client.allow[k]--;
           client.lastEffect = now;
           client.gameStats.effects++;
+          game.lastBombAt = now; // tolérance anti-téléportation (balles soufflées)
           broadcast({ type: 'effect', kind: 'bomb', from: id, x: clamp(x, 0, CANVAS_W), y: clamp(y, 0, CANVAS_H) });
         } else if (k === 'wall') {
           const x = Number(msg.x), y = Number(msg.y), w = Number(msg.w), h = Number(msg.h);
@@ -714,6 +816,7 @@ server.on('upgrade', (req, socket) => {
             until: now + EFFECT_MS.wall,
           };
           game.tempWalls.push(wall);
+          client.allow[k]--;
           client.lastEffect = now;
           client.gameStats.effects++;
           broadcast({ type: 'effect', kind: 'wall', from: id, ...wall });
@@ -746,8 +849,21 @@ server.on('upgrade', (req, socket) => {
 
       case 'sunk': // le joueur a rentré la balle
         if (game.phase === 'playing' && !client.finished) {
+          // anticheat : le score final ne peut pas être INFÉRIEUR aux coups déjà
+          // déclarés au fil du trou ('stroke') — on garde le plus défavorable.
+          // (Un client qui sous-déclare ses 'stroke' en direct reste indétectable
+          // sans physique serveur ; c'est visible au tableau des scores, cela dit.)
+          const declared = Math.max(1, msg.strokes | 0);
+          const tally = Math.max(1, client.strokes | 0);
+          if (declared < tally) suspect(client, 'score sous-déclaré');
+          client.strokes = Math.max(declared, tally);
+          // anticheat : la balle doit être près du trou au moment du 'sunk'
+          const geom = holeGeom();
+          if (geom && geom.hole &&
+              Math.hypot(client.x - geom.hole.x, client.y - geom.hole.y) > GEOM_TOLERANCE) {
+            suspect(client, 'trou rentré de loin'); // annoncé mais pas bloqué (pas de faux positif rageant)
+          }
           client.finished = true;
-          client.strokes = Math.max(1, msg.strokes | 0);
           game.finishOrder.push(id); // ordre d'arrivée (mode course)
           if (client.strokes === 1) client.gameStats.holesInOne++;
           if (game.turnMode && game.activeId === id) {

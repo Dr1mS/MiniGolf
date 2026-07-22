@@ -846,6 +846,10 @@ function connect() {
     } else if (msg.type === 'emote') {
       fx.emotes.push({ id: msg.id, e: msg.e | 0, born: performance.now() });
       sfx('emote');
+    } else if (msg.type === 'suspect') {
+      // anticheat serveur : l'action impossible d'un joueur est annoncée à tous
+      flash(`🚨 ${msg.name} : ${msg.reason} !`);
+      sfx('invert');
     }
   };
 
