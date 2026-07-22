@@ -7,12 +7,9 @@
 const HOLE_R = 16;               // rayon du trou (partagé rendu + physique)
 const BUMPER_R = 26;             // rayon par défaut d'un plot
 const PU_R = 14;                 // rayon d'un jeton de power-up
-const PU_STYLE = {
-  magnet:   { color: '#ff8c42', icon: '🧲' },
-  shield:   { color: '#3fa7ff', icon: '🛡️' },
-  speed:    { color: '#ffd23f', icon: '⚡' },
-  mulligan: { color: '#46e8a0', icon: '↺' },
-};
+// Les bonus sont des boîtes MYSTÈRE : le type (aimant, bombe, gel…) est tiré
+// au hasard par le serveur au moment du ramassage — le jeton est donc rendu
+// pareil partout : un 🎁 avec un anneau arc-en-ciel.
 const EMPTY_SET = new Set();
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -136,22 +133,23 @@ function drawPortalEnd(ctx, x, y, r, col, t) {
   ctx.globalAlpha = 1; ctx.restore();
 }
 
-// `taken` = Set d'ids déjà pris (jeu) ; l'éditeur passe un Set vide.
+// `taken` = Set d'ids momentanément pris (en attente de respawn) ; l'éditeur
+// passe un Set vide. Rendu « boîte mystère » identique quel que soit le contenu.
 function drawPowerups(ctx, h, t, taken) {
   taken = taken || EMPTY_SET;
   for (const pu of (h.powerups || [])) {
     if (taken.has(pu.id)) continue;
-    const st = PU_STYLE[pu.kind] || { color: '#fff', icon: '?' };
-    const pulse = 1 + Math.sin(t * 4) * 0.08;
+    const pulse = 1 + Math.sin(t * 4 + pu.id) * 0.08;
+    const hue = Math.floor((t * 80 + pu.id * 60) % 360);
     ctx.save();
     ctx.globalAlpha = 0.9;
-    ctx.fillStyle = st.color;
+    ctx.fillStyle = '#2b2140';
     ctx.beginPath(); ctx.arc(pu.x, pu.y, PU_R * pulse, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = 1;
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 2;
+    ctx.strokeStyle = `hsl(${hue}, 85%, 65%)`; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(pu.x, pu.y, PU_R * pulse, 0, Math.PI * 2); ctx.stroke();
     ctx.font = '15px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(st.icon, pu.x, pu.y + 1);
+    ctx.fillText('🎁', pu.x, pu.y + 1);
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.restore();
   }

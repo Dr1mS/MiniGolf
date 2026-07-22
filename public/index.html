@@ -26,6 +26,7 @@
         <label>Balle <input id="ball-color" type="color" value="#ffffff"></label>
         <label>Traînée <input id="trail-color" type="color" value="#ffffff"></label>
       </span>
+      <button id="sound-toggle" class="mini-btn" title="Activer / couper le son">🔊</button>
       <span id="net-status" class="off">● Hors ligne</span>
     </div>
 
@@ -37,7 +38,9 @@
       </aside>
     </div>
 
-    <p id="hint">Clique sur la balle, tire vers l'arrière puis relâche pour jouer. Ramasse les 🎁 bonus, évite l'eau, profite des rebonds et des portails !</p>
+    <div id="emote-bar" title="Réactions (touches 1 à 6)"></div>
+
+    <p id="hint">Clique sur la balle, tire vers l'arrière puis relâche pour jouer. Ramasse les 🎁 bonus, évite l'eau, profite des rebonds et des portails ! Réactions : touches <b>1-6</b>.</p>
 
     <div id="overlay" class="hidden">
       <div class="card" id="overlay-card"></div>
@@ -46,6 +49,7 @@
 
   <script src="render.js"></script>
   <script src="course.js"></script>
+  <script src="audio.js"></script>
   <script src="game.js"></script>
 </body>
 </html>

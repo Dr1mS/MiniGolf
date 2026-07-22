@@ -16,7 +16,9 @@
 //   gates     : [{ x, y, w, h, dir }]            sas à sens unique ('up'|'down'|'left'|'right')
 //   portals   : [{ ax, ay, bx, by, r }]          paire de téléporteurs (bidirectionnel)
 //   movers    : [{ x, y, w, h, axis, range, period, phase }]  mur oscillant
-//   powerups  : [{ id, x, y, kind }]             bonus à ramasser ('magnet'|'shield'|'speed'|'mulligan')
+//   powerups  : [{ id, x, y }]                   bonus MYSTÈRE 🎁 : le type
+//       (magnet/shield/speed/mulligan/bowling/freeze/bomb/invert/wall) est
+//       tiré au hasard PAR LE SERVEUR au ramassage, puis le jeton réapparaît.
 //
 // Tous les obstacles sauf `powerups` sont 100 % côté client (le serveur ne
 // connaît que les `par`). Les power-ups sont arbitrés par le serveur via leur `id`
@@ -34,7 +36,8 @@ let COURSE = [
 
   { par: 3, start: { x: 90, y: 470 }, hole: { x: 710, y: 90 },
     walls: [{ x: 280, y: 0, w: 30, h: 320 }, { x: 520, y: 240, w: 30, h: 320 }],
-    sand: [{ x: 600, y: 130, w: 110, h: 90 }], water: [{ x: 360, y: 300, w: 120, h: 130 }] },
+    sand: [{ x: 600, y: 130, w: 110, h: 90 }], water: [{ x: 360, y: 300, w: 120, h: 130 }],
+    powerups: [{ id: 0, x: 420, y: 120 }] },
 
   { par: 3, start: { x: 100, y: 470 }, hole: { x: 700, y: 100 },
     walls: [{ x: 250, y: 200, w: 30, h: 360 }, { x: 500, y: 0, w: 30, h: 360 }],
@@ -43,7 +46,8 @@ let COURSE = [
 
   { par: 4, start: { x: 130, y: 120 }, hole: { x: 130, y: 450 },
     walls: [{ x: 0, y: 265, w: 540, h: 30 }],
-    sand: [{ x: 560, y: 200, w: 120, h: 160 }], water: [] },
+    sand: [{ x: 560, y: 200, w: 120, h: 160 }], water: [],
+    powerups: [{ id: 0, x: 650, y: 450 }] },
 
   { par: 3, start: { x: 110, y: 470 }, hole: { x: 700, y: 110 },
     walls: [],
@@ -52,7 +56,8 @@ let COURSE = [
 
   { par: 4, start: { x: 90, y: 90 }, hole: { x: 710, y: 470 },
     walls: [{ x: 220, y: 0, w: 30, h: 400 }, { x: 430, y: 160, w: 30, h: 400 }, { x: 620, y: 0, w: 30, h: 400 }],
-    sand: [{ x: 300, y: 430, w: 100, h: 100 }], water: [] },
+    sand: [{ x: 300, y: 430, w: 100, h: 100 }], water: [],
+    powerups: [{ id: 0, x: 340, y: 80 }] },
 
   { par: 3, start: { x: 120, y: 440 }, hole: { x: 680, y: 120 },
     walls: [{ x: 330, y: 0, w: 30, h: 300 }, { x: 470, y: 260, w: 30, h: 300 }],
@@ -60,11 +65,13 @@ let COURSE = [
 
   { par: 4, start: { x: 120, y: 470 }, hole: { x: 680, y: 90 },
     walls: [{ x: 300, y: 150, w: 200, h: 260 }],
-    sand: [{ x: 150, y: 120, w: 120, h: 120 }], water: [{ x: 540, y: 380, w: 160, h: 120 }] },
+    sand: [{ x: 150, y: 120, w: 120, h: 120 }], water: [{ x: 540, y: 380, w: 160, h: 120 }],
+    powerups: [{ id: 0, x: 400, y: 480 }] },
 
   { par: 5, start: { x: 80, y: 500 }, hole: { x: 720, y: 60 },
     walls: [{ x: 200, y: 0, w: 30, h: 380 }, { x: 380, y: 200, w: 30, h: 360 }, { x: 560, y: 0, w: 30, h: 380 }],
-    sand: [{ x: 620, y: 420, w: 140, h: 120 }], water: [{ x: 260, y: 420, w: 100, h: 100 }] },
+    sand: [{ x: 620, y: 420, w: 140, h: 120 }], water: [{ x: 260, y: 420, w: 100, h: 100 }],
+    powerups: [{ id: 0, x: 300, y: 100 }] },
 
   // ---------- Nouveaux trous (10 à 15) ----------
 
@@ -72,32 +79,32 @@ let COURSE = [
   { par: 3, start: { x: 100, y: 280 }, hole: { x: 700, y: 280 },
     walls: [{ x: 390, y: 0, w: 30, h: 150 }, { x: 390, y: 410, w: 30, h: 150 }],
     ice: [{ x: 250, y: 170, w: 320, h: 220 }],
-    powerups: [{ id: 0, x: 405, y: 90, kind: 'speed' }] },
+    powerups: [{ id: 0, x: 405, y: 90 }] },
 
   // 11 — Flipper : des plots renvoient la balle avec plus d'énergie.
   { par: 3, start: { x: 100, y: 480 }, hole: { x: 700, y: 90 },
     bumpers: [{ x: 340, y: 320, r: 28 }, { x: 500, y: 210, r: 28 }, { x: 250, y: 190, r: 22 }],
-    powerups: [{ id: 0, x: 640, y: 470, kind: 'magnet' }] },
+    powerups: [{ id: 0, x: 640, y: 470 }, { id: 1, x: 150, y: 150 }] },
 
   // 12 — Téléporteur : une rivière coupe le terrain, le portail la franchit.
   { par: 3, start: { x: 100, y: 280 }, hole: { x: 700, y: 280 },
     water: [{ x: 360, y: 0, w: 80, h: 560 }],
     portals: [{ ax: 220, ay: 280, bx: 580, by: 280, r: 24 }],
-    powerups: [{ id: 0, x: 580, y: 110, kind: 'shield' }] },
+    powerups: [{ id: 0, x: 580, y: 110 }] },
 
   // 13 — Cliquet : un sas ne laisse passer que vers le haut (pas de retour).
   { par: 4, start: { x: 110, y: 470 }, hole: { x: 700, y: 90 },
     walls: [{ x: 250, y: 250, w: 30, h: 310 }, { x: 470, y: 0, w: 30, h: 300 }],
     sand: [{ x: 320, y: 120, w: 120, h: 110 }],
     gates: [{ x: 280, y: 210, w: 190, h: 22, dir: 'up' }],
-    powerups: [{ id: 0, x: 150, y: 110, kind: 'mulligan' }] },
+    powerups: [{ id: 0, x: 150, y: 110 }, { id: 1, x: 600, y: 470 }] },
 
   // 14 — Souffle : un courant ascendant pousse la balle vers le trou.
   { par: 4, start: { x: 110, y: 480 }, hole: { x: 700, y: 100 },
     wind: [{ x: 300, y: 0, w: 200, h: 560, ax: 0, ay: -0.12 }],
     sand: [{ x: 560, y: 390, w: 150, h: 130 }],
     walls: [{ x: 250, y: 300, w: 30, h: 260 }],
-    powerups: [{ id: 0, x: 400, y: 300, kind: 'speed' }] },
+    powerups: [{ id: 0, x: 400, y: 300 }] },
 
   // 15 — Grande finale : glace + plots + mur mobile + portail + deux bonus.
   { par: 5, start: { x: 80, y: 500 }, hole: { x: 720, y: 60 },
@@ -106,7 +113,7 @@ let COURSE = [
     bumpers: [{ x: 430, y: 150, r: 24 }],
     portals: [{ ax: 120, ay: 120, bx: 470, by: 470, r: 22 }],
     movers: [{ x: 630, y: 100, w: 26, h: 130, axis: 'y', range: 130, period: 3.2, phase: 0 }],
-    powerups: [{ id: 0, x: 680, y: 430, kind: 'shield' }, { id: 1, x: 300, y: 90, kind: 'magnet' }] },
+    powerups: [{ id: 0, x: 680, y: 430 }, { id: 1, x: 300, y: 90 }, { id: 2, x: 500, y: 300 }] },
 ];
 
 // Rend le parcours accessible aussi via window (robustesse selon l'ordre de chargement).

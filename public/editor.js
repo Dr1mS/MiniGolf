@@ -28,7 +28,7 @@ let tool = 'select';
 let selected = null;        // { key, index?, end? } | { key:'start'|'hole' }
 let pendingPortal = null;   // { ax, ay } en attente du 2e clic
 let drag = null;            // interaction en cours
-const params = { ax: 0, ay: -0.2, dir: 'up', axis: 'y', range: 120, period: 3, r: 26, kind: 'speed' };
+const params = { ax: 0, ay: -0.2, dir: 'up', axis: 'y', range: 120, period: 3, r: 26 };
 
 const RECT_TOOLS = { wall: 'walls', sand: 'sand', ice: 'ice', water: 'water', booster: 'boosters', wind: 'wind', gate: 'gates', mover: 'movers' };
 const KEY_TO_TYPE = { walls: 'wall', sand: 'sand', ice: 'ice', water: 'water', boosters: 'booster', wind: 'wind', gates: 'gate', movers: 'mover', bumpers: 'bumper', portals: 'portal', powerups: 'powerup' };
@@ -110,7 +110,7 @@ function renderParams() {
   else if (type === 'mover') html = sel('axis', 'Axe', [['x', 'Horizontal'], ['y', 'Vertical']]) + num('range', 'Amplitude', 0, 800, 1) + num('period', 'Période', 0.5, 20, 0.1);
   else if (type === 'bumper' || type === 'portal') html = num('r', 'Rayon', 8, 60, 1);
   else if (type === 'gate') html = sel('dir', 'Sens autorisé', [['up', 'Haut'], ['down', 'Bas'], ['left', 'Gauche'], ['right', 'Droite']]);
-  else if (type === 'powerup') html = sel('kind', 'Type', [['magnet', '🧲 Aimant'], ['shield', '🛡️ Bouclier'], ['speed', '⚡ Turbo'], ['mulligan', '↺ Mulligan']]);
+  else if (type === 'powerup') html = '<p style="opacity:.7;font-size:.8rem">🎁 Bonus mystère : le type (aimant, bombe, gel…) est tiré au hasard quand un joueur le ramasse, puis le jeton réapparaît.</p>';
   else html = '<p style="opacity:.6;font-size:.8rem">Aucun paramètre pour cet outil.</p>';
   if (selected) html += '<p style="opacity:.6;font-size:.75rem;margin-top:8px">Objet sélectionné — édite ci-dessus, glisse pour déplacer, <b>Suppr</b> pour effacer.</p>';
   edParams.innerHTML = html;
@@ -149,7 +149,7 @@ function onDown(e) {
   else if (tool === 'start') { h.start = { x, y }; }
   else if (tool === 'hole') { h.hole = { x, y }; }
   else if (tool === 'bumper') { h.bumpers.push({ x, y, r: clampR(params.r) }); }
-  else if (tool === 'powerup') { h.powerups.push({ x, y, kind: params.kind }); }
+  else if (tool === 'powerup') { h.powerups.push({ x, y }); } // type tiré au ramassage
   else if (tool === 'portal') {
     if (!pendingPortal) pendingPortal = { ax: x, ay: y };
     else { h.portals.push({ ax: pendingPortal.ax, ay: pendingPortal.ay, bx: x, by: y, r: clampR(params.r) }); pendingPortal = null; }

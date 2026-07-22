@@ -1,6 +1,8 @@
-# Base de données des niveaux (générée au runtime par le serveur)
+# Bases de données runtime du serveur (niveaux + palmarès)
 levels.json
 levels.json.tmp
+stats.json
+stats.json.tmp
 
 # Divers
 node_modules/

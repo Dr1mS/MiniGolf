@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const PORT = process.env.PORT || 3000;
 const ROOT = path.join(__dirname, 'public');
 const LEVELS_FILE = path.join(__dirname, 'levels.json');
+const STATS_FILE = path.join(__dirname, 'stats.json');
 
 // ---- Stockage des niveaux (base de données fichier, zéro dépendance) ----
 const CANVAS_W = 800, CANVAS_H = 560; // dimensions du terrain (cf. canvas)
@@ -76,9 +77,13 @@ const game = {
   turnMode: false,       // tour par tour activé ?
   activeId: null,        // joueur dont c'est le tour (null = simultané)
   turnTimer: null,
-  powerupsTaken: new Set(), // ids des power-ups déjà pris sur le trou courant
+  powerupsTaken: new Map(), // id -> horodatage de réapparition (bonus respawnent)
   courseId: 'builtin',   // niveau sélectionné ('builtin' = parcours par défaut client)
   courseName: 'Parcours classique',
+  scoreMode: 'strokes',  // 'strokes' (moins de coups) | 'race' (points à l'arrivée)
+  finishOrder: [],       // ids dans l'ordre d'arrivée sur le trou courant
+  tempWalls: [],         // murs temporaires posés (power-up 🧱) : {x,y,w,h,until}
+  trophies: [],          // titres de fin de partie (calculés aux résultats)
 };
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -109,6 +114,112 @@ function listLevels() {
   }));
 }
 
+// ==================== Stats persistantes (par IP LAN) ====================
+// Identité = IP du joueur (fixe sur le LAN des joueurs). Deux onglets sur la
+// même machine partagent donc leurs stats ; pour les distinguer (ou pour les
+// tests), on peut se connecter avec  ws://…/?statskey=xxx  (accepté uniquement
+// depuis localhost).
+const stats = new Map(); // clé -> { name, games, wins, holesInOne, water, collisions, effects, lastSeen }
+
+function loadStats() {
+  try {
+    const obj = JSON.parse(fs.readFileSync(STATS_FILE, 'utf8'));
+    if (obj && typeof obj === 'object') for (const [k, v] of Object.entries(obj)) stats.set(k, v);
+  } catch { /* fichier absent/corrompu -> base vide */ }
+}
+
+function saveStats() {
+  const tmp = STATS_FILE + '.tmp';
+  try { // écriture atomique, comme levels.json
+    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(stats)));
+    fs.renameSync(tmp, STATS_FILE);
+  } catch (e) { console.error('Sauvegarde stats échouée:', e.message); }
+}
+
+// Normalise l'adresse IP (IPv4-mappée, loopback IPv6) en clé stable.
+function statsKey(req, socket) {
+  let ip = String(socket.remoteAddress || '').replace(/^::ffff:/, '');
+  if (ip === '::1') ip = '127.0.0.1';
+  // hook local : ?statskey=xxx pour distinguer 2 onglets / injecter en test
+  if (ip === '127.0.0.1' && req && req.url) {
+    const m = req.url.match(/[?&]statskey=([^&]+)/);
+    if (m) ip = decodeURIComponent(m[1]).slice(0, 45);
+  }
+  return ip || 'inconnu';
+}
+
+function career(key) {
+  let c = stats.get(key);
+  if (!c) {
+    c = { name: '', games: 0, wins: 0, holesInOne: 0, water: 0, collisions: 0, effects: 0, lastSeen: 0 };
+    stats.set(key, c);
+  }
+  return c;
+}
+
+const freshGameStats = () => ({ holesInOne: 0, water: 0, collisions: 0, effects: 0 });
+
+// Fusionne les stats de la partie dans le palmarès + calcule les trophées.
+// Ne compte que les vraies parties (≥ 2 joueurs) : le solo n'inflate rien.
+function finalizeStats() {
+  const players = [...clients.values()];
+  game.trophies = computeTrophies(players);
+  if (players.length < 2) return;
+  const race = game.scoreMode === 'race';
+  const best = race
+    ? Math.max(...players.map((p) => p.total))
+    : Math.min(...players.map((p) => p.total));
+  for (const c of players) {
+    const ca = c.careerRef;
+    if (!ca) continue;
+    ca.name = c.name;
+    ca.lastSeen = Date.now();
+    ca.games++;
+    if (c.total === best) ca.wins++; // égalité -> tous vainqueurs
+    ca.holesInOne += c.gameStats.holesInOne;
+    ca.water += c.gameStats.water;
+    ca.collisions += c.gameStats.collisions;
+    ca.effects += c.gameStats.effects;
+  }
+  saveStats();
+}
+
+function computeTrophies(players) {
+  const out = [];
+  const top = (field, emoji, label) => {
+    let best = null;
+    for (const c of players) {
+      const v = c.gameStats ? c.gameStats[field] : 0;
+      if (v > 0 && (!best || v > best.v)) best = { v, name: c.name, color: c.color };
+    }
+    if (best) out.push({ emoji, label, name: best.name, color: best.color, v: best.v });
+  };
+  top('holesInOne', '🎯', 'Sniper');
+  top('water', '🌊', 'Poisson');
+  top('collisions', '🥊', 'Brute');
+  top('effects', '😈', 'Vilain');
+  return out;
+}
+
+// ---- Power-ups offensifs : durées des effets (autorité serveur) ----
+const EFFECT_MS = { freeze: 4000, invert: 8000, wall: 15000 };
+const MAX_TEMP_WALLS = 8;
+const activeTempWalls = () => (game.tempWalls = game.tempWalls.filter((w) => w.until > Date.now()));
+
+// ---- Bonus mystère 🎁 : le TYPE est tiré au hasard par le serveur au moment
+// du ramassage (même surprise pour tout le monde), puis le jeton réapparaît.
+const PU_RESPAWN_MS = 10000;
+const PU_POOL = ['magnet', 'shield', 'speed', 'mulligan',
+  'bowling', 'freeze', 'bomb', 'invert', 'wall'];
+const rollPowerup = () => PU_POOL[Math.floor(Math.random() * PU_POOL.length)];
+// jetons actuellement « pris » (en attente de réapparition)
+function takenPowerupsMsg() {
+  const now = Date.now();
+  const out = [];
+  for (const [pid, until] of game.powerupsTaken) if (until > now) out.push({ id: pid, until });
+  return out;
+}
+
 // --- Validation stricte : on REJETTE (throw 400) ; les clients simulent cette
 // géométrie, donc un champ manquant crasherait tout le monde. ---
 function fail(msg) { const e = new Error(msg); e.status = 400; throw e; }
@@ -133,7 +244,6 @@ function rect(o) {
   };
 }
 const GATE_DIRS = new Set(['up', 'down', 'left', 'right']);
-const PU_KINDS = new Set(['magnet', 'shield', 'speed', 'mulligan']);
 
 function buildHole(h, i) {
   if (!h || typeof h !== 'object') fail(`trou ${i + 1} invalide`);
@@ -165,9 +275,11 @@ function buildHole(h, i) {
     if (o && o.axis !== 'x' && o.axis !== 'y') fail('mover.axis invalide');
     return { ...rect(o), axis: o.axis, range: optNum(o.range, 0, CANVAS_W, 100), period: optNum(o.period, 0.5, 20, 3), phase: optNum(o.phase, -100, 100, 0) };
   });
+  // bonus mystère : seule la POSITION compte (le type est tiré au ramassage) ;
+  // un éventuel champ `kind` d'anciens niveaux est simplement ignoré.
   if (h.powerups) out.powerups = arr(h.powerups).map((o, k) => {
-    if (!PU_KINDS.has(o && o.kind)) fail('powerup.kind invalide');
-    return { id: k, x: reqNum(o.x, 0, CANVAS_W, 'powerup.x'), y: reqNum(o.y, 0, CANVAS_H, 'powerup.y'), kind: o.kind };
+    if (!o || typeof o !== 'object') fail('powerup invalide');
+    return { id: k, x: reqNum(o.x, 0, CANVAS_W, 'powerup.x'), y: reqNum(o.y, 0, CANVAS_H, 'powerup.y') };
   });
   return out;
 }
@@ -253,12 +365,18 @@ function gameStateMsg() {
     activeId: game.activeId,
     courseId: game.courseId,
     courseName: game.courseName,
-    takenPowerups: [...game.powerupsTaken],
+    takenPowerups: takenPowerupsMsg(), // [{id, until}] : pris, réapparaît à `until`
+    scoreMode: game.scoreMode,
+    finishOrder: game.finishOrder,
+    tempWalls: activeTempWalls(),
+    trophies: game.trophies,
     players: [...clients.values()].map((c) => ({
       id: c.id, name: c.name, color: c.color, ready: c.ready,
       ballColor: c.ballColor, trailColor: c.trailColor,
       strokes: c.strokes, finished: c.finished, total: c.total,
       scores: c.scores,
+      frozenUntil: c.frozenUntil || 0, invertUntil: c.invertUntil || 0,
+      career: c.careerRef ? { wins: c.careerRef.wins, games: c.careerRef.games } : null,
     })),
   };
 }
@@ -278,7 +396,8 @@ function startGame(meta) {
   }
   if (meta && meta.holeTimeMs) game.holeTimeMs = clamp(meta.holeTimeMs, 15000, 300000);
   if (meta && typeof meta.turnMode === 'boolean') game.turnMode = meta.turnMode;
-  for (const c of clients.values()) { c.total = 0; c.scores = []; }
+  game.trophies = [];
+  for (const c of clients.values()) { c.total = 0; c.scores = []; c.gameStats = freshGameStats(); }
   startHole(0);
 }
 
@@ -304,8 +423,13 @@ function startHole(i) {
   game.phase = 'playing';
   game.hole = i;
   game.holeEndsAt = Date.now() + game.holeTimeMs;
-  game.powerupsTaken = new Set(); // les bonus du nouveau trou sont tous libres
-  for (const c of clients.values()) { c.strokes = 0; c.finished = false; }
+  game.powerupsTaken = new Map(); // les bonus du nouveau trou sont tous libres
+  game.finishOrder = [];          // ordre d'arrivée (mode course)
+  game.tempWalls = [];            // les murs posés ne survivent pas au trou
+  for (const c of clients.values()) {
+    c.strokes = 0; c.finished = false;
+    c.frozenUntil = 0; c.invertUntil = 0; // les effets ne survivent pas au trou
+  }
   if (game.turnMode) {
     const ids = [...clients.keys()].sort((a, b) => a - b);
     setTurn(ids[0] ?? null);
@@ -324,11 +448,23 @@ function endHole() {
   if (game.phase !== 'playing') return;
   clearTimeout(game.timer);
   clearTimeout(game.turnTimer);
-  const par = game.pars[game.hole] ?? 3;
-  for (const c of clients.values()) {
-    const s = c.finished ? c.strokes : par + DNF_PENALTY; // DNF = par + pénalité
-    c.scores[game.hole] = s;
-    c.total += s;
+  if (game.scoreMode === 'race') {
+    // Course : des points selon l'ordre d'arrivée (1er = N pts … dernier = 1),
+    // trou non fini = 0. Le nombre de coups ne compte pas.
+    const n = clients.size;
+    for (const c of clients.values()) {
+      const rank = game.finishOrder.indexOf(c.id);
+      const pts = rank === -1 ? 0 : Math.max(1, n - rank);
+      c.scores[game.hole] = pts;
+      c.total += pts;
+    }
+  } else {
+    const par = game.pars[game.hole] ?? 3;
+    for (const c of clients.values()) {
+      const s = c.finished ? c.strokes : par + DNF_PENALTY; // DNF = par + pénalité
+      c.scores[game.hole] = s;
+      c.total += s;
+    }
   }
   if (game.hole + 1 < game.holeCount) {
     game.phase = 'intermission';
@@ -337,6 +473,7 @@ function endHole() {
     game.timer = setTimeout(() => startHole(game.hole + 1), INTERMISSION_MS);
   } else {
     game.phase = 'results';
+    finalizeStats(); // palmarès (par IP) + trophées de la partie
     broadcastGameState();
   }
 }
@@ -404,6 +541,9 @@ server.on('upgrade', (req, socket) => {
     socket, id, color, name: `Joueur ${id}`,
     ballColor: '#ffffff', trailColor: '#ffffff',
     x: 0, y: 0, strokes: 0, finished: false, total: 0, ready: false, scores: [],
+    frozenUntil: 0, invertUntil: 0,
+    careerRef: career(statsKey(req, socket)), // stats persistantes (clé = IP LAN)
+    gameStats: freshGameStats(),
   };
   // un joueur qui arrive en cours de partie peut jouer le trou en cours
   if (game.phase === 'playing') { client.finished = false; client.strokes = 0; }
@@ -468,6 +608,7 @@ server.on('upgrade', (req, socket) => {
         if (isHost && game.phase === 'lobby') {
           if (msg.holeTimeMs) game.holeTimeMs = clamp(msg.holeTimeMs | 0, 15000, 300000);
           if (typeof msg.turnMode === 'boolean') game.turnMode = msg.turnMode;
+          if (msg.scoreMode === 'strokes' || msg.scoreMode === 'race') game.scoreMode = msg.scoreMode;
           broadcastGameState();
         }
         break;
@@ -509,12 +650,16 @@ server.on('upgrade', (req, socket) => {
         broadcastGameState();
         break;
 
-      case 'claimPowerup': // arbitrage par id : premier arrivé, premier servi
+      case 'claimPowerup': // arbitrage par id : premier arrivé, premier servi.
+        // Le serveur TIRE le type au hasard (bonus mystère) et fixe l'heure de
+        // réapparition — personne ne peut prédire ni dupliquer un bonus.
         if (game.phase === 'playing' && (msg.hole | 0) === game.hole) {
           const pid = msg.id | 0;
-          if (!game.powerupsTaken.has(pid)) {
-            game.powerupsTaken.add(pid);
-            broadcast({ type: 'powerupTaken', hole: game.hole, id: pid, by: id });
+          const now = Date.now();
+          if ((game.powerupsTaken.get(pid) || 0) <= now) {
+            const until = now + PU_RESPAWN_MS;
+            game.powerupsTaken.set(pid, until);
+            broadcast({ type: 'powerupTaken', hole: game.hole, id: pid, by: id, kind: rollPowerup(), until });
           }
         }
         break;
@@ -523,7 +668,65 @@ server.on('upgrade', (req, socket) => {
         if (game.phase === 'playing') {
           const t = clients.get(msg.target | 0);
           if (t && t.socket.writable && !t.finished) {
+            client.gameStats.collisions++; // stat « Brute » : chocs infligés
             send(t.socket, { type: 'impulse', from: id, ix: +msg.ix || 0, iy: +msg.iy || 0 });
+          }
+        }
+        break;
+
+      case 'emote': { // réaction emoji, relayée à tous (émetteur compris)
+        const e = msg.e | 0;
+        const now = Date.now();
+        if (e >= 0 && e < 8 && now - (client.lastEmote || 0) > 600) {
+          client.lastEmote = now;
+          broadcast({ type: 'emote', id, e });
+        }
+        break;
+      }
+
+      case 'effect': { // power-ups offensifs — VALIDÉ puis relayé (les clients
+        // injectent ces données dans leur physique : rejet strict, cf. buildHole)
+        if (game.phase !== 'playing') break;
+        const now = Date.now();
+        if (now - (client.lastEffect || 0) < 250) break; // anti-spam léger
+        const k = msg.kind;
+        if (k === 'freeze' || k === 'invert') {
+          const t = clients.get(msg.target | 0);
+          if (!t || t.finished) break;
+          const until = now + EFFECT_MS[k];
+          if (k === 'freeze') t.frozenUntil = until; else t.invertUntil = until;
+          client.lastEffect = now;
+          client.gameStats.effects++;
+          broadcast({ type: 'effect', kind: k, from: id, target: t.id, until });
+        } else if (k === 'bomb') {
+          const x = Number(msg.x), y = Number(msg.y);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) break;
+          client.lastEffect = now;
+          client.gameStats.effects++;
+          broadcast({ type: 'effect', kind: 'bomb', from: id, x: clamp(x, 0, CANVAS_W), y: clamp(y, 0, CANVAS_H) });
+        } else if (k === 'wall') {
+          const x = Number(msg.x), y = Number(msg.y), w = Number(msg.w), h = Number(msg.h);
+          if (![x, y, w, h].every(Number.isFinite)) break;
+          if (activeTempWalls().length >= MAX_TEMP_WALLS) break;
+          const wall = {
+            x: clamp(x, 0, CANVAS_W), y: clamp(y, 0, CANVAS_H),
+            w: clamp(w, 10, 140), h: clamp(h, 10, 140),
+            until: now + EFFECT_MS.wall,
+          };
+          game.tempWalls.push(wall);
+          client.lastEffect = now;
+          client.gameStats.effects++;
+          broadcast({ type: 'effect', kind: 'wall', from: id, ...wall });
+        }
+        break;
+      }
+
+      case 'event': // événements de stats déclarés par le client (plouf…)
+        if (game.phase === 'playing' && msg.kind === 'water') {
+          const now = Date.now();
+          if (now - (client.lastEvent || 0) > 300) { // anti-spam
+            client.lastEvent = now;
+            client.gameStats.water++;
           }
         }
         break;
@@ -545,6 +748,8 @@ server.on('upgrade', (req, socket) => {
         if (game.phase === 'playing' && !client.finished) {
           client.finished = true;
           client.strokes = Math.max(1, msg.strokes | 0);
+          game.finishOrder.push(id); // ordre d'arrivée (mode course)
+          if (client.strokes === 1) client.gameStats.holesInOne++;
           if (game.turnMode && game.activeId === id) {
             advanceTurn(); // diffuse l'état et passe au suivant (ou termine le trou)
           } else {
@@ -572,6 +777,7 @@ server.on('upgrade', (req, socket) => {
 });
 
 loadLevels();
+loadStats();
 server.listen(PORT, () => {
   console.log(`⛳ Jeu de golf lancé sur http://localhost:${PORT}`);
   console.log(`   Multijoueur local : partage ton IP réseau (ex: http://192.168.x.x:${PORT})`);

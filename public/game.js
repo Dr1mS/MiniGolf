@@ -18,7 +18,7 @@ const el = {
 // Les données des trous vivent dans course.js (chargé avant ce fichier) et
 // exposent le tableau global `COURSE`. Ajouter/éditer un trou = éditer course.js.
 
-// HOLE_R, BUMPER_R, PU_R, PU_STYLE, roundRect, moverRect/currentMovers et les
+// HOLE_R, BUMPER_R, PU_R, roundRect, moverRect/currentMovers et les
 // fonctions draw* de terrain vivent désormais dans render.js (chargé avant).
 const BALL_R = 9;
 const FRICTION = 0.985;
@@ -48,12 +48,25 @@ let state = {
   magnetUntil: 0,     // aimant actif jusqu'à cette horloge serveur
   shield: false,      // bouclier : absorbe la prochaine pénalité d'eau
   mulligans: 0,       // nombre de coups annulables disponibles
-  takenPU: new Set(), // ids des power-ups déjà pris sur ce trou (autorité serveur)
-  myClaims: new Set(),// ids que j'ai déjà tenté de réclamer (anti double-envoi)
+  takenPU: new Map(), // id -> horloge serveur de réapparition (autorité serveur)
+  myClaims: new Map(),// id -> timestamp de ma dernière réclamation (anti double-envoi)
+  // --- Power-ups offensifs (effets validés/horodatés par le serveur) ---
+  frozenUntil: 0,     // gelé : ni tir ni mouvement jusqu'à cette horloge serveur
+  invertUntil: 0,     // visée inversée jusqu'à cette horloge serveur
+  bowlingShots: 0,    // nombre de prochains coups « boule de bowling »
+  bowlingActive: false, // le coup en cours est un coup de bowling
+  wallCharges: 0,     // murs 🧱 posables disponibles
+  placingWall: false, // mode placement de mur (touche W)
+  wallVertical: false,// orientation du mur à poser (touche R)
+  tempWalls: [],      // murs temporaires posés ({x,y,w,h,until} — autorité serveur)
+  raceFlashed: false, // rang d'arrivée déjà annoncé sur ce trou (mode course)
 };
 
-// Effets visuels (traînée + particules) — purement local
-const fx = { trail: [], parts: [] };
+// Effets visuels (traînée + particules + ondes de choc + emotes) — purement local
+const fx = { trail: [], parts: [], rings: [], emotes: [] };
+function spawnRing(x, y, max, color) {
+  fx.rings.push({ x, y, r: 12, max, life: 1, color: color || 'rgba(255,160,80,0.9)' });
+}
 function spawnBurst(x, y, color, n) {
   for (let i = 0; i < n; i++) {
     const a = (Math.PI * 2 * i) / n + (i % 2) * 0.4;
@@ -68,6 +81,10 @@ function updateFx() {
   fx.parts = fx.parts.filter((p) => p.life > 0);
   for (const t of fx.trail) t.life -= 0.06;
   fx.trail = fx.trail.filter((t) => t.life > 0);
+  for (const r of fx.rings) { r.r += (r.max - r.r) * 0.18; r.life -= 0.04; }
+  fx.rings = fx.rings.filter((r) => r.life > 0);
+  const now = performance.now();
+  fx.emotes = fx.emotes.filter((e) => now - e.born < 2200);
 }
 
 function loadHole(i) {
@@ -85,10 +102,19 @@ function loadHole(i) {
   state.magnetUntil = 0;
   state.shield = false;
   state.mulligans = 0;
-  state.takenPU = new Set();
-  state.myClaims = new Set();
+  state.takenPU = new Map();
+  state.myClaims = new Map();
+  state.frozenUntil = 0;
+  state.invertUntil = 0;
+  state.bowlingShots = 0;
+  state.bowlingActive = false;
+  state.wallCharges = 0;
+  state.placingWall = false;
+  state.tempWalls = [];
+  state.raceFlashed = false;
   fx.trail.length = 0;
   fx.parts.length = 0;
+  fx.rings.length = 0;
   el.holeNum.textContent = i + 1;
   el.holeTotal.textContent = COURSE.length;
   el.par.textContent = h.par;
@@ -125,7 +151,17 @@ function canPlay() {
   const g = net.game;
   if (!g || g.phase !== 'playing' || state.finished || moving()) return false;
   if (g.turnMode && g.activeId !== net.id) return false; // pas mon tour
+  if (state.frozenUntil > serverNow()) return false;     // gelé ❄
   return true;
+}
+
+// Vecteur de visée courant — inversé si on subit l'effet 💫 (utilisé par le
+// tir ET l'aperçu, pour que la flèche montre la vraie direction du coup).
+function aimDelta() {
+  let dx = state.aimStart.x - state.aimCur.x;
+  let dy = state.aimStart.y - state.aimCur.y;
+  if (state.invertUntil > serverNow()) { dx = -dx; dy = -dy; }
+  return { dx, dy, dist: Math.hypot(dx, dy) };
 }
 
 // --- Entrées ---
@@ -138,7 +174,29 @@ function pointerPos(e) {
   };
 }
 
+// Rectangle du mur 🧱 centré sur (x, y), selon l'orientation choisie (R).
+const TEMP_WALL_LEN = 70, TEMP_WALL_TH = 14;
+function tempWallRect(x, y) {
+  const w = state.wallVertical ? TEMP_WALL_TH : TEMP_WALL_LEN;
+  const h = state.wallVertical ? TEMP_WALL_LEN : TEMP_WALL_TH;
+  return {
+    x: Math.max(0, Math.min(W - w, x - w / 2)),
+    y: Math.max(0, Math.min(H - h, y - h / 2)),
+    w, h,
+  };
+}
+
 function startAim(e) {
+  // mode placement de mur : le clic pose le mur au lieu de viser
+  if (state.placingWall && state.wallCharges > 0 && net.game && net.game.phase === 'playing') {
+    const r = tempWallRect(pointerPos(e).x, pointerPos(e).y);
+    send({ type: 'effect', kind: 'wall', x: r.x, y: r.y, w: r.w, h: r.h });
+    state.wallCharges--;
+    state.placingWall = false;
+    updatePowerupHud();
+    e.preventDefault();
+    return;
+  }
   if (!canPlay()) return;
   const p = pointerPos(e);
   const b = state.ball;
@@ -159,9 +217,7 @@ function endAim(e) {
   if (!state.aiming) return;
   state.aiming = false;
   const b = state.ball;
-  let dx = state.aimStart.x - state.aimCur.x;
-  let dy = state.aimStart.y - state.aimCur.y;
-  let dist = Math.hypot(dx, dy);
+  const { dx, dy, dist } = aimDelta();
   if (dist < 6) return;
   const power = Math.min(dist / 8, MAX_POWER);
   // instantané d'avant-coup (pour annuler avec un mulligan)
@@ -170,8 +226,14 @@ function endAim(e) {
   b.vy = (dy / dist) * power;
   state.strokes++;
   state.justShot = true;
+  if (state.bowlingShots > 0) { // 🎳 : ce coup traverse et éjecte les balles
+    state.bowlingShots--;
+    state.bowlingActive = true;
+  }
   spawnBurst(b.x, b.y, '#ffffff', 8);
+  sfx('hit', { power });
   updateHud();
+  updatePowerupHud();
   send({ type: 'stroke', strokes: state.strokes });
   e.preventDefault();
 }
@@ -182,9 +244,35 @@ window.addEventListener('mouseup', endAim);
 canvas.addEventListener('touchstart', startAim, { passive: false });
 canvas.addEventListener('touchmove', moveAim, { passive: false });
 canvas.addEventListener('touchend', endAim, { passive: false });
-// touche U : annuler le dernier coup si on possède un mulligan
+
+// dernière position de souris connue sur le canvas (aperçu du mur 🧱)
+const lastMouse = { x: W / 2, y: H / 2 };
+window.addEventListener('mousemove', (e) => {
+  const p = pointerPos(e);
+  lastMouse.x = p.x; lastMouse.y = p.y;
+});
+
+// Les raccourcis ne s'appliquent jamais quand on tape dans un champ.
+function typingInField() {
+  const a = document.activeElement;
+  return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT');
+}
+
+// U : mulligan · W : poser un mur 🧱 · R : orientation du mur · 1-6 : emotes
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'u' || e.key === 'U') useMulligan();
+  if (typingInField()) return;
+  const k = e.key;
+  if (k === 'u' || k === 'U') useMulligan();
+  else if (k === 'w' || k === 'W') {
+    if (state.wallCharges > 0 && net.game && net.game.phase === 'playing' && !state.finished) {
+      state.placingWall = !state.placingWall;
+      flash(state.placingWall ? '🧱 Clique pour poser le mur (R : pivoter)' : 'Placement annulé');
+    }
+  } else if (k === 'r' || k === 'R') {
+    if (state.placingWall) state.wallVertical = !state.wallVertical;
+  } else if (k >= '1' && k <= '6') {
+    if (net.game && net.game.phase === 'playing') sendEmote(+k - 1);
+  }
 });
 
 // --- Physique ---
@@ -208,12 +296,23 @@ function collideRect(b, w) {
     b.vx -= 2 * dot * nx;
     b.vy -= 2 * dot * ny;
     b.vx *= 0.7; b.vy *= 0.7;
+    if (Math.hypot(b.vx, b.vy) > 1) sfx('bounce');
   }
+}
+
+// Murs 🧱 encore actifs (posés via power-up, horodatés par le serveur)
+function activeTempWalls() {
+  const now = serverNow();
+  if (state.tempWalls.some((w) => w.until <= now)) {
+    state.tempWalls = state.tempWalls.filter((w) => w.until > now);
+  }
+  return state.tempWalls;
 }
 
 function collideWalls(b, t) {
   const h = COURSE[state.hole];
   for (const w of (h.walls || [])) collideRect(b, w);
+  for (const w of activeTempWalls()) collideRect(b, w);
   for (const w of currentMovers(h, t)) collideRect(b, w);
   // sas à sens unique : solides sauf si la balle va dans la direction autorisée
   for (const g of (h.gates || [])) if (!gatePassable(b, g)) collideRect(b, g);
@@ -237,6 +336,7 @@ function collideBumper(b, m) {
   const sp = Math.hypot(b.vx, b.vy);
   if (sp > MAX_BALL_SPEED) { b.vx = (b.vx / sp) * MAX_BALL_SPEED; b.vy = (b.vy / sp) * MAX_BALL_SPEED; }
   spawnBurst(b.x, b.y, '#ff8ec9', 6);
+  sfx('bumper');
 }
 
 // Le sas laisse passer la balle uniquement dans le sens `dir`.
@@ -267,22 +367,67 @@ function applyPortals(b, h) {
     b.y = ey + oy * (r + BALL_R + 4);
     state.portalCd = serverNow() + PORTAL_COOLDOWN;
     spawnBurst(ex, ey, '#c79cff', 14);
+    sfx('portal');
     return; // un seul saut par frame
   }
 }
 
-// Ramassage de bonus : on ne fait que demander au serveur (arbitrage par id).
+// Un bonus est-il momentanément pris (en attente de réapparition) ?
+function puTaken(id) { return (state.takenPU.get(id) || 0) > serverNow(); }
+// Set des bonus cachés, pour le rendu partagé (drawHoleScene).
+function takenPUSet() {
+  const s = new Set();
+  const now = serverNow();
+  for (const [id, until] of state.takenPU) if (until > now) s.add(id);
+  return s;
+}
+
+// Ramassage de bonus : on ne fait que demander au serveur (arbitrage par id,
+// type tiré au hasard côté serveur, réapparition après un délai).
 function checkPowerups(b, h) {
   for (const pu of (h.powerups || [])) {
-    if (state.takenPU.has(pu.id) || state.myClaims.has(pu.id)) continue;
+    if (puTaken(pu.id)) continue;
+    if (performance.now() - (state.myClaims.get(pu.id) || -1e9) < 1500) continue; // réclamation en cours
     if (Math.hypot(b.x - pu.x, b.y - pu.y) < BALL_R + PU_R) {
-      state.myClaims.add(pu.id);
+      state.myClaims.set(pu.id, performance.now());
       send({ type: 'claimPowerup', hole: state.hole, id: pu.id });
     }
   }
 }
 
-// Applique l'effet d'un bonus (uniquement à MA balle) une fois confirmé serveur.
+// --- Ciblage des power-ups offensifs ---
+// ❄ Gel : l'adversaire (non fini) dont la balle est la plus proche de la mienne.
+function nearestOpponent() {
+  if (!net.game) return null;
+  const roster = new Map(net.game.players.map((p) => [p.id, p]));
+  let best = null, bestD = Infinity;
+  for (const [id, g] of net.positions) {
+    if (id === net.id) continue;
+    const p = roster.get(id);
+    if (!p || p.finished) continue;
+    const d = Math.hypot(state.ball.x - g.x, state.ball.y - g.y);
+    if (d < bestD) { bestD = d; best = id; }
+  }
+  return best;
+}
+// 💫 Inversion : le joueur en tête (hors moi, encore en jeu sur ce trou) —
+// le score se lit selon le mode.
+function currentLeader() {
+  if (!net.game) return null;
+  const race = net.game.scoreMode === 'race';
+  let best = null;
+  for (const p of net.game.players) {
+    if (p.id === net.id || p.finished) continue;
+    if (!best ||
+        (race ? p.total > best.total : p.total < best.total) ||
+        (p.total === best.total && p.id < best.id)) best = p;
+  }
+  return best ? best.id : null;
+}
+
+// Applique l'effet d'un bonus une fois confirmé serveur. Les effets offensifs
+// ne touchent pas ma balle : ils partent en message 'effect' (validé + horodaté
+// par le serveur, puis relayé à tous).
 function applyPowerup(kind) {
   const b = state.ball;
   if (kind === 'magnet') { state.magnetUntil = serverNow() + 4000; flash('Aimant ! 🧲'); }
@@ -296,7 +441,20 @@ function applyPowerup(kind) {
     }
     flash('Turbo ! ⚡');
   } else if (kind === 'mulligan') { state.mulligans++; flash('Mulligan gagné ↺ (touche U)'); }
+  else if (kind === 'bowling') { state.bowlingShots++; flash('🎳 Prochain coup : boule de bowling !'); }
+  else if (kind === 'freeze') {
+    const t = nearestOpponent();
+    if (t != null) send({ type: 'effect', kind: 'freeze', target: t });
+    else flash('❄ Personne à geler…');
+  } else if (kind === 'bomb') {
+    send({ type: 'effect', kind: 'bomb', x: b.x, y: b.y });
+  } else if (kind === 'invert') {
+    const t = currentLeader();
+    if (t != null) send({ type: 'effect', kind: 'invert', target: t });
+    else flash('💫 Personne à embrouiller…');
+  } else if (kind === 'wall') { state.wallCharges++; flash('🧱 Mur gagné ! Touche W pour le poser'); }
   spawnBurst(b.x, b.y, '#ffffff', 12);
+  sfx('powerup');
   updatePowerupHud();
 }
 
@@ -335,22 +493,31 @@ function collideBalls(b) {
     const d = Math.hypot(dx, dy);
     if (d <= 0 || d >= BALL_R * 2) continue;
     const nx = dx / d, ny = dy / d;
-    b.x += nx * (BALL_R * 2 - d); // séparation (toujours, évite le chevauchement)
-    b.y += ny * (BALL_R * 2 - d);
+    // 🎳 : la boule de bowling TRAVERSE (ni séparation ni rebond pour moi) ;
+    // elle ne fait qu'éjecter l'autre balle, plus fort que d'habitude.
+    const bowling = state.bowlingActive;
+    if (!bowling) {
+      b.x += nx * (BALL_R * 2 - d); // séparation (toujours, évite le chevauchement)
+      b.y += ny * (BALL_R * 2 - d);
+    }
     const otherMoving = Math.hypot(g.vx || 0, g.vy || 0) > STOP_SPEED;
     const iResolve = !otherMoving || net.id < id;
     if (!iResolve) continue; // le résolveur (autre client) m'enverra l'impulsion
     const vn = b.vx * nx + b.vy * ny;
     if (vn < 0) { // je me dirige vers l'autre -> rebond + transfert
-      b.vx -= (1 + BALL_RESTITUTION) * vn * nx;
-      b.vy -= (1 + BALL_RESTITUTION) * vn * ny;
+      if (!bowling) {
+        b.vx -= (1 + BALL_RESTITUTION) * vn * nx;
+        b.vy -= (1 + BALL_RESTITUTION) * vn * ny;
+      }
       if ((net.hitCd.get(id) || 0) < now) {
         net.hitCd.set(id, now + 150); // anti-spam pendant le chevauchement
-        const k = -(1 + BALL_RESTITUTION) * vn; // quantité de mouvement livrée (>0)
+        let k = -(1 + BALL_RESTITUTION) * vn; // quantité de mouvement livrée (>0)
+        if (bowling) k = Math.min(MAX_BALL_SPEED, Math.max(k, Math.hypot(b.vx, b.vy)) * 1.6);
         // n pointe de l'autre balle VERS moi ; la balle percutée doit être
         // projetée dans le sens OPPOSÉ (loin de moi), donc le long de -n.
         send({ type: 'impulse', target: id, ix: -nx * k, iy: -ny * k });
-        spawnBurst((b.x + g.x) / 2, (b.y + g.y) / 2, p.ballColor || p.color, 6);
+        spawnBurst((b.x + g.x) / 2, (b.y + g.y) / 2, p.ballColor || p.color, bowling ? 12 : 6);
+        sfx('collide');
       }
     }
   }
@@ -365,7 +532,10 @@ function update() {
   const b = state.ball;
   const h = COURSE[state.hole];
   const t = serverNow() / 1000;
+  // ❄ gelé : la balle est figée sur place (le tir est déjà bloqué par canPlay)
+  if (state.frozenUntil > serverNow()) { b.vx = 0; b.vy = 0; }
   if (!moving()) {
+    state.bowlingActive = false; // le coup de bowling s'arrête avec la balle
     if (state.justShot) { state.justShot = false; onRest(); }
     return;
   }
@@ -393,10 +563,12 @@ function update() {
     b.vx += (dxh / dm) * 0.35; b.vy += (dyh / dm) * 0.35;
   }
 
-  if (b.x < BALL_R) { b.x = BALL_R; b.vx *= -0.7; }
-  if (b.x > W - BALL_R) { b.x = W - BALL_R; b.vx *= -0.7; }
-  if (b.y < BALL_R) { b.y = BALL_R; b.vy *= -0.7; }
-  if (b.y > H - BALL_R) { b.y = H - BALL_R; b.vy *= -0.7; }
+  let edge = false;
+  if (b.x < BALL_R) { b.x = BALL_R; b.vx *= -0.7; edge = true; }
+  if (b.x > W - BALL_R) { b.x = W - BALL_R; b.vx *= -0.7; edge = true; }
+  if (b.y < BALL_R) { b.y = BALL_R; b.vy *= -0.7; edge = true; }
+  if (b.y > H - BALL_R) { b.y = H - BALL_R; b.vy *= -0.7; edge = true; }
+  if (edge && Math.hypot(b.vx, b.vy) > 1) sfx('bounce');
 
   collideWalls(b, t);
   collideBalls(b);
@@ -405,6 +577,9 @@ function update() {
 
   if ((h.water || []).some((wt) => inRect(b.x, b.y, wt))) {
     b.x = h.start.x; b.y = h.start.y; b.vx = 0; b.vy = 0;
+    state.bowlingActive = false;
+    sfx('splash');
+    send({ type: 'event', kind: 'water' }); // stat « Poisson » 🌊
     if (state.shield) {           // bouclier : absorbe la pénalité
       state.shield = false;
       updatePowerupHud();
@@ -426,6 +601,7 @@ function update() {
 
   if (!moving()) {
     b.vx = 0; b.vy = 0;
+    state.bowlingActive = false;
     if (state.justShot) { state.justShot = false; onRest(); }
   }
 }
@@ -434,6 +610,8 @@ function sink() {
   if (state.finished) return;
   state.finished = true;
   state.justShot = false;
+  state.bowlingActive = false;
+  sfx('sink');
   state.ball.vx = 0; state.ball.vy = 0;
   state.ball.x = COURSE[state.hole].hole.x;
   state.ball.y = COURSE[state.hole].hole.y;
@@ -462,6 +640,7 @@ const net = {
   game: null,        // dernier gamestate du serveur
   positions: new Map(), // id -> {x,y,tx,ty} (position rendue + cible reçue)
   hitCd: new Map(),  // id -> timestamp (anti-spam d'impulsion par adversaire)
+  effects: new Map(),// id -> {frozenUntil, invertUntil} (affichage sur les fantômes)
   loadedHole: -1,
   loadedPhase: null,
   clockOffset: 0,
@@ -515,14 +694,99 @@ function updatePowerupHud() {
   if (state.magnetUntil > serverNow()) bits.push('🧲');
   if (state.shield) bits.push('🛡️');
   if (state.mulligans > 0) bits.push(`↺×${state.mulligans}`);
+  if (state.bowlingShots > 0) bits.push('🎳');
+  if (state.wallCharges > 0) bits.push(`🧱×${state.wallCharges} (W)`);
+  if (state.frozenUntil > serverNow()) bits.push('🧊');
+  if (state.invertUntil > serverNow()) bits.push('💫');
   if (bits.length) { powerupName.textContent = bits.join(' '); powerupHud.classList.remove('hidden'); }
   else powerupHud.classList.add('hidden');
+}
+
+// --- Emotes (réactions au-dessus des balles, relayées à tous) ---
+const EMOTES = ['😂', '😡', '👏', '💀', '🎉', '😱'];
+const emoteBar = document.getElementById('emote-bar');
+if (emoteBar) {
+  emoteBar.innerHTML = EMOTES.map((em, i) =>
+    `<button class="emote-btn" data-emote="${i}" title="Touche ${i + 1}">${em}</button>`).join('');
+  emoteBar.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-emote]');
+    if (b) sendEmote(+b.dataset.emote);
+  });
+}
+let lastEmoteSent = 0;
+function sendEmote(i) {
+  const now = performance.now();
+  if (now - lastEmoteSent < 600) return; // throttle local (le serveur limite aussi)
+  lastEmoteSent = now;
+  send({ type: 'emote', e: i });
+}
+
+// --- Bouton son 🔊/🔇 (l'état vit dans audio.js, persisté en localStorage) ---
+const soundToggleBtn = document.getElementById('sound-toggle');
+if (soundToggleBtn) {
+  soundToggleBtn.textContent = sound.on ? '🔊' : '🔇';
+  soundToggleBtn.addEventListener('click', () => {
+    soundToggleBtn.textContent = toggleSound() ? '🔊' : '🔇';
+  });
 }
 
 function send(obj) {
   if (net.connected && net.ws.readyState === 1) net.ws.send(JSON.stringify(obj));
 }
 function serverNow() { return Date.now() + net.clockOffset; }
+
+// --- Effets offensifs relayés par le serveur (validés + horodatés par lui) ---
+const BOMB_RADIUS = 130;
+const BOMB_POWER = 12;
+
+function markEffect(id, field, until) {
+  const e = net.effects.get(id) || {};
+  e[field] = until;
+  net.effects.set(id, e);
+}
+
+function onEffect(m) {
+  if (m.kind === 'bomb') {
+    spawnRing(m.x, m.y, BOMB_RADIUS);
+    spawnBurst(m.x, m.y, '#ffb347', 18);
+    sfx('bomb');
+    // chaque client pousse SA propre balle (physique client-autoritative)
+    if (m.from !== net.id && net.game && net.game.phase === 'playing' && !state.finished &&
+        state.frozenUntil <= serverNow()) {
+      const b = state.ball;
+      const d = Math.hypot(b.x - m.x, b.y - m.y);
+      if (d < BOMB_RADIUS) {
+        const f = (1 - d / BOMB_RADIUS) * BOMB_POWER;
+        const nx = (b.x - m.x) / (d || 1), ny = (b.y - m.y) / (d || 1);
+        b.vx += nx * f; b.vy += ny * f;
+        const sp = Math.hypot(b.vx, b.vy);
+        if (sp > MAX_BALL_SPEED) { b.vx = (b.vx / sp) * MAX_BALL_SPEED; b.vy = (b.vy / sp) * MAX_BALL_SPEED; }
+        flash('💥 Soufflé par une bombe !');
+      }
+    }
+  } else if (m.kind === 'freeze') {
+    markEffect(m.target, 'frozenUntil', m.until);
+    sfx('freeze');
+    if (m.target === net.id) {
+      state.frozenUntil = m.until;
+      state.ball.vx = 0; state.ball.vy = 0;
+      flash('🧊 Gelé quelques secondes !');
+      updatePowerupHud();
+    }
+  } else if (m.kind === 'invert') {
+    markEffect(m.target, 'invertUntil', m.until);
+    sfx('invert');
+    if (m.target === net.id) {
+      state.invertUntil = m.until;
+      flash('💫 Visée inversée !');
+      updatePowerupHud();
+    }
+  } else if (m.kind === 'wall') {
+    state.tempWalls.push({ x: m.x, y: m.y, w: m.w, h: m.h, until: m.until });
+    spawnBurst(m.x + m.w / 2, m.y + m.h / 2, '#c98d4f', 10);
+    sfx('wall');
+  }
+}
 
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -554,7 +818,10 @@ function connect() {
     } else if (msg.type === 'impulse') {
       // une autre balle m'a percuté : l'impulsion REMPLACE ma composante normale
       // (évite l'accumulation lors d'un léger chevauchement) — cf. collideBalls.
-      if (net.game && net.game.phase === 'playing' && !state.finished) {
+      // Gelé ❄ ou en plein coup de bowling 🎳 : on encaisse sans bouger.
+      if (net.game && net.game.phase === 'playing' && !state.finished &&
+          state.frozenUntil <= serverNow() && !state.bowlingActive) {
+        sfx('collide');
         const b = state.ball;
         const ix = msg.ix || 0, iy = msg.iy || 0;
         const im = Math.hypot(ix, iy);
@@ -568,14 +835,17 @@ function connect() {
         if (sp > MAX_BALL_SPEED) { b.vx = (b.vx / sp) * MAX_BALL_SPEED; b.vy = (b.vy / sp) * MAX_BALL_SPEED; }
       }
     } else if (msg.type === 'powerupTaken') {
-      // arbitrage serveur : le bonus est pris ; si c'est moi, j'applique l'effet
+      // arbitrage serveur : le bonus est pris (réapparaîtra à msg.until) ; si
+      // c'est moi, j'applique l'effet du type TIRÉ PAR LE SERVEUR (mystère 🎁)
       if (msg.hole === state.hole) {
-        state.takenPU.add(msg.id);
-        if (msg.by === net.id) {
-          const pu = (COURSE[state.hole].powerups || []).find((x) => x.id === msg.id);
-          if (pu) applyPowerup(pu.kind);
-        }
+        state.takenPU.set(msg.id, msg.until || (serverNow() + 10000));
+        if (msg.by === net.id && msg.kind) applyPowerup(msg.kind);
       }
+    } else if (msg.type === 'effect') {
+      onEffect(msg);
+    } else if (msg.type === 'emote') {
+      fx.emotes.push({ id: msg.id, e: msg.e | 0, born: performance.now() });
+      sfx('emote');
     }
   };
 
@@ -636,10 +906,33 @@ function drawLoadingCourse() {
 }
 
 function onGameState(g) {
+  const prevPhase = net.game ? net.game.phase : null;
   net.game = g;
   net.clockOffset = g.now - Date.now();
   selectedTime = g.holeTimeMs;
   net.selectedCourseId = g.courseId; // reflète le choix serveur
+
+  // liste autoritative des murs 🧱 actifs (remplace, gère l'arrivée en cours)
+  if (Array.isArray(g.tempWalls)) state.tempWalls = g.tempWalls.slice();
+
+  // rattrapage de mes effets subis (arrivée en cours de partie / reconnexion)
+  const myP = g.players.find((p) => p.id === net.id);
+  if (myP) {
+    if ((myP.frozenUntil || 0) > state.frozenUntil) state.frozenUntil = myP.frozenUntil;
+    if ((myP.invertUntil || 0) > state.invertUntil) state.invertUntil = myP.invertUntil;
+  }
+
+  // mode course : annonce mon rang d'arrivée sur ce trou (une seule fois)
+  if (g.scoreMode === 'race' && g.phase === 'playing' && !state.raceFlashed &&
+      Array.isArray(g.finishOrder)) {
+    const rank = g.finishOrder.indexOf(net.id);
+    if (rank !== -1) {
+      state.raceFlashed = true;
+      flash(rank === 0 ? '🏁 Arrivé 1ᵉʳ !' : `🏁 Arrivé ${rank + 1}ᵉ`);
+    }
+  }
+
+  if (g.phase === 'results' && prevPhase !== 'results') sfx('win');
 
   ensureCourse(g.courseId); // (re)charge la géométrie si le parcours a changé
 
@@ -657,10 +950,12 @@ function onGameState(g) {
     net.loadedHole = g.hole;
   }
 
-  // power-ups déjà pris sur le trou courant (autorité serveur : gère les
-  // arrivées en cours de partie et les reconnexions)
+  // power-ups momentanément pris sur le trou courant (autorité serveur : gère
+  // les arrivées en cours de partie et les reconnexions)
   if (Array.isArray(g.takenPowerups)) {
-    for (const pid of g.takenPowerups) state.takenPU.add(pid);
+    for (const t of g.takenPowerups) {
+      if (t && typeof t === 'object') state.takenPU.set(t.id, t.until);
+    }
   }
 
   renderBoard();
@@ -671,16 +966,25 @@ function onGameState(g) {
 function me() { return net.game && net.game.players.find((p) => p.id === net.id); }
 function isHost() { return net.game && net.game.hostId === net.id; }
 
+// Comparateur de classement selon le mode : coups = croissant, course = décroissant.
+function totalCmp(g) {
+  return g && g.scoreMode === 'race'
+    ? (a, b) => b.total - a.total || a.id - b.id
+    : (a, b) => a.total - b.total || a.strokes - b.strokes;
+}
+function isRace() { return !!(net.game && net.game.scoreMode === 'race'); }
+
 function renderBoard() {
   if (!net.game) { boardList.innerHTML = '<li class="muted">Hors ligne</li>'; return; }
   const playing = net.game.phase === 'playing';
+  const race = isRace();
   const rows = net.game.players.map((p) => ({ ...p, me: p.id === net.id }));
-  rows.sort((a, b) => a.total - b.total || a.strokes - b.strokes);
+  rows.sort(totalCmp(net.game));
   boardList.innerHTML = rows.map((r) =>
     `<li class="${r.me ? 'me' : ''}">
        <span class="dot" style="background:${r.color}"></span>
        <span class="pname">${esc(r.name)}${r.me ? ' (toi)' : ''}</span>
-       <span class="pscore">${r.total}${playing ? ` <small>(${r.finished ? '✓' : r.strokes})</small>` : ''}</span>
+       <span class="pscore">${r.total}${race ? '<small> pts</small>' : ''}${playing ? ` <small>(${r.finished ? '✓' : r.strokes})</small>` : ''}</span>
      </li>`).join('');
 }
 
@@ -737,6 +1041,7 @@ function maybeAnnounceBuiltin(g) {
 function playersListHTML(g, withReady) {
   return '<ul class="lobby-players">' + g.players.map((p) => {
     const tags = [];
+    if (p.career && p.career.wins > 0) tags.push(`<span class="career" title="${p.career.wins} victoire(s) en ${p.career.games} partie(s)">🏆${p.career.wins}</span>`);
     if (p.id === g.hostId) tags.push('👑');
     if (withReady) tags.push(p.ready ? '<span class="rd ok">prêt</span>' : '<span class="rd">…</span>');
     return `<li><span class="dot" style="background:${p.color}"></span>
@@ -771,12 +1076,16 @@ function lobbyHTML(g) {
   const modeBtns = `
     <button class="time-btn ${!g.turnMode ? 'sel' : ''}" data-action="mode" data-turn="0" ${host ? '' : 'disabled'}>Simultané</button>
     <button class="time-btn ${g.turnMode ? 'sel' : ''}" data-action="mode" data-turn="1" ${host ? '' : 'disabled'}>Tour par tour</button>`;
+  const scoreBtns = `
+    <button class="time-btn ${g.scoreMode !== 'race' ? 'sel' : ''}" data-action="scoremode" data-sm="strokes" ${host ? '' : 'disabled'} title="Classique : le moins de coups gagne">🎯 Coups</button>
+    <button class="time-btn ${g.scoreMode === 'race' ? 'sel' : ''}" data-action="scoremode" data-sm="race" ${host ? '' : 'disabled'} title="Course : des points selon l'ordre d'arrivée (1er = ${Math.max(2, g.players.length)} pts), les coups ne comptent pas">🏁 Course</button>`;
   return `
     <h2>⛳ Salon</h2>
     ${playersListHTML(g, true)}
     ${courseSelectorHTML(g, host)}
     <div class="lobby-time">Temps / trou : <div class="time-row">${timeBtns}</div></div>
     <div class="lobby-time">Mode de jeu : <div class="time-row">${modeBtns}</div></div>
+    <div class="lobby-time">Score : <div class="time-row">${scoreBtns}</div></div>
     <div class="lobby-actions">
       <button data-action="ready" class="${meP && meP.ready ? 'ghost' : ''}">${meP && meP.ready ? '✓ Prêt — annuler' : 'Je suis prêt'}</button>
       ${host ? '<button data-action="start" class="primary">Démarrer la partie</button>'
@@ -793,32 +1102,43 @@ function intermissionHTML(g) {
 }
 
 function resultsHTML(g) {
-  const sorted = [...g.players].sort((a, b) => a.total - b.total);
+  const race = g.scoreMode === 'race';
+  const sorted = [...g.players].sort(totalCmp(g));
   const winner = sorted[0];
+  const trophies = (g.trophies || []).map((t) =>
+    `<span class="trophy" title="${esc(t.label)}">${t.emoji} <b>${esc(t.label)}</b> : ${esc(t.name)} (${t.v})</span>`).join('');
+  const careers = g.players
+    .filter((p) => p.career && p.career.wins > 0)
+    .sort((a, b) => b.career.wins - a.career.wins)
+    .map((p) => `${esc(p.name)} 🏆${p.career.wins}`).join(' · ');
   return `
     <h2>🏆 Résultats</h2>
-    ${winner ? `<p class="winner">Vainqueur : <b style="color:${winner.color}">${esc(winner.name)}</b> (${winner.total})</p>` : ''}
+    ${winner ? `<p class="winner">Vainqueur : <b style="color:${winner.color}">${esc(winner.name)}</b> (${winner.total}${race ? ' pts' : ''})</p>` : ''}
+    ${trophies ? `<div class="trophies">${trophies}</div>` : ''}
     ${scorecardHTML(g)}
+    ${careers ? `<p class="muted small">Palmarès : ${careers}</p>` : ''}
     ${isHost() ? '<button data-action="restart" class="primary">Rejouer</button>'
                : '<p class="muted">En attente de l\'hôte…</p>'}`;
 }
 
 function standingsHTML(g) {
-  const sorted = [...g.players].sort((a, b) => a.total - b.total);
+  const sorted = [...g.players].sort(totalCmp(g));
   return '<ol class="standings">' + sorted.map((p) =>
     `<li><span class="dot" style="background:${p.color}"></span>
       <span class="pname">${esc(p.name)}${p.id === net.id ? ' (toi)' : ''}</span>
-      <span class="pscore">${p.total}</span></li>`).join('') + '</ol>';
+      <span class="pscore">${p.total}${g.scoreMode === 'race' ? ' pts' : ''}</span></li>`).join('') + '</ol>';
 }
 
-// Carte de score détaillée trou par trou
+// Carte de score détaillée trou par trou. En mode course, les cases sont des
+// POINTS (ordre d'arrivée) : la ligne « Par » n'a pas de sens, on ne l'affiche pas.
 function scorecardHTML(g) {
+  const race = g.scoreMode === 'race';
   const n = g.holeCount;
   const pars = g.pars || [];
-  const sorted = [...g.players].sort((a, b) => a.total - b.total);
+  const sorted = [...g.players].sort(totalCmp(g));
   let head = '<th></th><th class="namecol">Joueur</th>';
   for (let i = 0; i < n; i++) head += `<th>${i + 1}</th>`;
-  head += '<th class="tot">Tot</th>';
+  head += `<th class="tot">${race ? 'Pts' : 'Tot'}</th>`;
   let parRow = '<td></td><td class="namecol">Par</td>';
   for (let i = 0; i < n; i++) parRow += `<td>${pars[i] ?? '–'}</td>`;
   parRow += '<td></td>';
@@ -833,7 +1153,7 @@ function scorecardHTML(g) {
     return `<tr class="${p.id === net.id ? 'me' : ''}">${cells}</tr>`;
   }).join('');
   return `<table class="scorecard">
-    <thead><tr>${head}</tr><tr class="parrow">${parRow}</tr></thead>
+    <thead><tr>${head}</tr>${race ? '' : `<tr class="parrow">${parRow}</tr>`}</thead>
     <tbody>${rows}</tbody></table>`;
 }
 
@@ -845,6 +1165,7 @@ el.overlayCard.addEventListener('click', (e) => {
   else if (a === 'start') send({ type: 'start', pars: COURSE.map((c) => c.par), holeTimeMs: selectedTime, turnMode: !!(net.game && net.game.turnMode) });
   else if (a === 'time') { selectedTime = +btn.dataset.ms; send({ type: 'config', holeTimeMs: selectedTime }); }
   else if (a === 'mode') { send({ type: 'config', turnMode: btn.dataset.turn === '1' }); }
+  else if (a === 'scoremode') { send({ type: 'config', scoreMode: btn.dataset.sm }); }
   else if (a === 'restart') send({ type: 'restart' });
   else if (a === 'editor') window.open('editor.html', '_blank');
   else if (a === 'refresh-levels') fetchLevels(true);
@@ -929,6 +1250,13 @@ function drawTurnBanner() {
   ctx.restore();
 }
 
+// Effet subi par un joueur (fusion gamestate serveur + messages 'effect')
+function effectActive(id, p, field) {
+  const e = net.effects.get(id);
+  const until = Math.max((e && e[field]) || 0, (p && p[field]) || 0);
+  return until > serverNow();
+}
+
 function drawGhosts() {
   if (!net.game) return;
   const roster = new Map(net.game.players.map((p) => [p.id, p]));
@@ -944,19 +1272,98 @@ function drawGhosts() {
     ctx.globalAlpha = 1; ctx.fillStyle = '#fff';
     ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center';
     ctx.fillText(p.name || '?', pos.x, pos.y - BALL_R - 5);
+    // badge des effets subis (gel / inversion)
+    if (effectActive(id, p, 'frozenUntil')) {
+      ctx.strokeStyle = '#7fd7ff'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(pos.x, pos.y, BALL_R + 3, 0, Math.PI * 2); ctx.stroke();
+      ctx.font = '13px system-ui'; ctx.fillText('❄', pos.x + BALL_R + 8, pos.y - 4);
+    }
+    if (effectActive(id, p, 'invertUntil')) {
+      ctx.font = '13px system-ui'; ctx.fillText('💫', pos.x - BALL_R - 8, pos.y - 4);
+    }
     ctx.textAlign = 'left';
     ctx.restore();
   }
+}
+
+// Murs 🧱 temporaires : posés par power-up, expirent (fondu sur la fin de vie)
+function drawTempWalls() {
+  const now = serverNow();
+  for (const w of activeTempWalls()) {
+    const rem = w.until - now;
+    ctx.save();
+    ctx.globalAlpha = rem < 3000 ? Math.max(0.25, rem / 3000) : 1;
+    ctx.fillStyle = '#8a5a2b';
+    roundRect(ctx, w.x, w.y, w.w, w.h, 4); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,220,150,0.8)'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+    roundRect(ctx, w.x, w.y, w.w, w.h, 4); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+}
+
+// Ondes de choc (bombe 💣)
+function drawRings() {
+  for (const r of fx.rings) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, r.life) * 0.8;
+    ctx.strokeStyle = r.color; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// Emotes flottantes au-dessus des balles (2,2 s, montent et s'estompent)
+function drawEmotes() {
+  const now = performance.now();
+  for (const em of fx.emotes) {
+    const age = (now - em.born) / 2200; // 0..1
+    let x, y;
+    if (em.id === net.id) { x = state.ball.x; y = state.ball.y; }
+    else {
+      const pos = net.positions.get(em.id);
+      if (pos) { x = pos.x; y = pos.y; }
+      else { x = W / 2; y = 70; } // joueur sans position connue (salon…)
+    }
+    ctx.save();
+    ctx.globalAlpha = age < 0.7 ? 1 : Math.max(0, 1 - (age - 0.7) / 0.3);
+    ctx.font = '26px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(EMOTES[em.e] || '❓', x, y - BALL_R - 14 - age * 34);
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+}
+
+// Aperçu du mur 🧱 en cours de placement (suit la souris, R pour pivoter)
+function drawWallPreview() {
+  if (!state.placingWall || state.wallCharges <= 0) return;
+  const r = tempWallRect(lastMouse.x, lastMouse.y);
+  ctx.save();
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = '#8a5a2b';
+  roundRect(ctx, r.x, r.y, r.w, r.h, 4); ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = '#ffe14d'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+  roundRect(ctx, r.x, r.y, r.w, r.h, 4); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 12px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText('clic : poser · R : pivoter', r.x + r.w / 2, r.y - 8);
+  ctx.textAlign = 'left';
+  ctx.restore();
 }
 
 function draw() {
   const h = COURSE[state.hole];
 
   // scène statique (partagée avec l'éditeur) : fond + tous les obstacles + trou
-  drawHoleScene(ctx, h, serverNow() / 1000, { takenPU: state.takenPU });
+  drawHoleScene(ctx, h, serverNow() / 1000, { takenPU: takenPUSet() });
+  drawTempWalls();
 
   if (state.aiming) {
     const b = state.ball;
+    // Aperçu VOLONTAIREMENT non inversé sous l'effet 💫 : la flèche montre où
+    // tu vises, la balle partira à l'opposé (endAim passe par aimDelta) — c'est
+    // toute la blague ; à toi de compenser de tête.
     const dx = state.aimStart.x - state.aimCur.x;
     const dy = state.aimStart.y - state.aimCur.y;
     const dist = Math.hypot(dx, dy);
@@ -985,6 +1392,29 @@ function draw() {
   ctx.fillStyle = 'rgba(0,0,0,0.12)';
   ctx.beginPath(); ctx.arc(b.x - 2, b.y - 2, BALL_R - 3, 0, Math.PI * 2); ctx.fill();
 
+  // état de MA balle : coup de bowling 🎳 / gelée 🧊 / visée inversée 💫
+  if (state.bowlingActive || state.bowlingShots > 0) {
+    ctx.strokeStyle = '#a98fff'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(b.x, b.y, BALL_R + 4, 0, Math.PI * 2); ctx.stroke();
+  }
+  if (state.frozenUntil > serverNow()) {
+    ctx.save();
+    ctx.globalAlpha = 0.55; ctx.fillStyle = '#aee6ff';
+    ctx.beginPath(); ctx.arc(b.x, b.y, BALL_R + 3, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1; ctx.fillStyle = '#fff';
+    ctx.font = '14px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('🧊', b.x, b.y - BALL_R - 8);
+    ctx.textAlign = 'left';
+    ctx.restore();
+  } else if (state.invertUntil > serverNow()) {
+    ctx.font = '14px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+    ctx.fillText('💫', b.x, b.y - BALL_R - 8);
+    ctx.textAlign = 'left';
+  }
+
+  drawRings();
+  drawEmotes();
+  drawWallPreview();
   drawTurnBanner();
 
   if (flashMsg && performance.now() < flashUntil) {
